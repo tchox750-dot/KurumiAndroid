@@ -17,12 +17,10 @@ import android.view.View
 import android.view.WindowManager
 import android.widget.LinearLayout
 import android.widget.TextView
-import androidx.core.content.ContextCompat
-
 /**
  * Small draggable Kurumi bubble displayed above other apps.
- * The microphone service is started in idle mode from MainActivity while visible;
- * tapping the bubble only resumes/pauses the already-running foreground service.
+ * The microphone service is prepared from MainActivity while it is visible;
+ * tapping the bubble resumes the already-prepared foreground service.
  */
 class KurumiBubbleService : Service() {
 
@@ -31,6 +29,7 @@ class KurumiBubbleService : Service() {
     private var root: LinearLayout? = null
     private var panel: LinearLayout? = null
     private var statusText: TextView? = null
+    private var bubbleView: TextView? = null
     private var listening = false
     private var viewAdded = false
 
@@ -132,11 +131,17 @@ class KurumiBubbleService : Service() {
             typeface = android.graphics.Typeface.DEFAULT_BOLD
             background = rounded(Color.rgb(63, 44, 105), dp(32), Color.rgb(184, 150, 255), dp(2))
             elevation = dp(8).toFloat()
-            contentDescription = "Abrir controles de voz da Kurumi"
+            contentDescription = "Chamar Kurumi e abrir os controles de voz"
             setOnClickListener {
-                panel?.visibility = if (panel?.visibility == View.VISIBLE) View.GONE else View.VISIBLE
+                val wasExpanded = panel?.visibility == View.VISIBLE
+                panel?.visibility = if (wasExpanded && listening) View.GONE else View.VISIBLE
+                if (!listening) {
+                    sendVoiceAction(WakeWordService.ACTION_RESUME_LISTENING)
+                    statusText?.text = "Ativando a escuta…"
+                }
             }
         }
+        bubbleView = bubble
         container.addView(
             bubble,
             LinearLayout.LayoutParams(dp(58), dp(58)).apply {
@@ -223,6 +228,16 @@ class KurumiBubbleService : Service() {
     private fun renderStatus() {
         statusText?.text = if (listening) "● Escuta ativa — estou ouvindo."
         else "○ Escuta pausada — toque em começar."
+        bubbleView?.background = if (listening) {
+            rounded(Color.rgb(111, 53, 142), dp(32), Color.rgb(226, 185, 255), dp(2))
+        } else {
+            rounded(Color.rgb(63, 44, 105), dp(32), Color.rgb(184, 150, 255), dp(2))
+        }
+        bubbleView?.contentDescription = if (listening) {
+            "Kurumi está ouvindo. Toque para abrir os controles."
+        } else {
+            "Chamar Kurumi. Toque para começar a ouvir."
+        }
     }
 
     private fun publishWidgetState(visible: Boolean) {
@@ -274,6 +289,7 @@ class KurumiBubbleService : Service() {
         root = null
         panel = null
         statusText = null
+        bubbleView = null
         super.onDestroy()
     }
 
