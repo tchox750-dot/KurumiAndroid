@@ -19,6 +19,16 @@ import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -529,178 +539,563 @@ private fun KurumiScreen(
     var wakeEnabled by remember { mutableStateOf(false) }
     var command by remember { mutableStateOf("") }
     val scroll = rememberScrollState()
+    val voiceActive = state.isListening || state.isWidgetListening
+
+    val background = Color(0xFF090811)
+    val panel = Color(0xFF171323)
+    val muted = Color(0xFFAAA2BD)
+    val lavender = Color(0xFFC3A3FF)
+    val cyan = Color(0xFF78DCEB)
+    val rose = Color(0xFFFF789B)
 
     MaterialTheme(
         colorScheme = darkColorScheme(
-            primary = androidx.compose.ui.graphics.Color(0xFF9B8CFF),
-            secondary = androidx.compose.ui.graphics.Color(0xFF55D6E8),
-            background = androidx.compose.ui.graphics.Color(0xFF10111A),
-            surface = androidx.compose.ui.graphics.Color(0xFF191B28),
+            primary = lavender,
+            secondary = cyan,
+            background = background,
+            surface = panel,
+            onBackground = Color(0xFFF5F0FF),
+            onSurface = Color(0xFFF5F0FF),
         ),
     ) {
-        Scaffold(containerColor = MaterialTheme.colorScheme.background) { padding ->
-            Column(
+        Scaffold(containerColor = background) { padding ->
+            Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .padding(padding)
-                    .verticalScroll(scroll)
-                    .padding(22.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
+                    .background(
+                        Brush.verticalGradient(
+                            listOf(
+                                Color(0xFF151027),
+                                Color(0xFF0C0B16),
+                                Color(0xFF090811),
+                            ),
+                        ),
+                    ),
             ) {
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    Column(Modifier.weight(1f)) {
-                        Text("KURUMI", style = MaterialTheme.typography.headlineMedium, color = MaterialTheme.colorScheme.primary)
-                        Text("ASSISTENTE ANDROID", color = MaterialTheme.colorScheme.secondary)
-                    }
-                    Text("0.4.0")
-                }
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .size(280.dp)
+                        .background(
+                            Brush.radialGradient(
+                                listOf(Color(0x334D347A), Color.Transparent),
+                            ),
+                            CircleShape,
+                        ),
+                )
 
-                Spacer(Modifier.height(28.dp))
-                Surface(shape = CircleShape, color = MaterialTheme.colorScheme.surface, modifier = Modifier.size(148.dp)) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Icon(Icons.Default.Mic, contentDescription = "Microfone", tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(68.dp))
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(padding)
+                        .verticalScroll(scroll)
+                        .padding(horizontal = 18.dp, vertical = 14.dp),
+                    verticalArrangement = Arrangement.spacedBy(14.dp),
+                ) {
+                    // Compact system header.
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(
+                                "KURUMI // AUTOMATA",
+                                color = lavender,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold,
+                                letterSpacing = 2.sp,
+                            )
+                            Text(
+                                "PERSONAL ASSISTANT SYSTEM",
+                                color = muted,
+                                fontSize = 9.sp,
+                                letterSpacing = 1.5.sp,
+                            )
+                        }
+                        Surface(
+                            color = Color(0xFF211B32),
+                            shape = RoundedCornerShape(50),
+                            border = BorderStroke(1.dp, Color(0xFF554371)),
+                        ) {
+                            Text(
+                                "v0.4.0",
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                                color = lavender,
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                        }
                     }
-                }
-                Spacer(Modifier.height(16.dp))
-                Text(state.status)
-                Spacer(Modifier.height(18.dp))
 
-                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Button(onClick = {
-                        if (state.isListening) {
+                    // Main presence panel with the animated avatar.
+                    Surface(
+                        modifier = Modifier.fillMaxWidth(),
+                        color = Color(0xCC181426),
+                        shape = RoundedCornerShape(26.dp),
+                        border = BorderStroke(1.dp, Color(0x665D477D)),
+                    ) {
+                        Box {
+                            Box(
+                                modifier = Modifier
+                                    .align(Alignment.TopEnd)
+                                    .size(160.dp)
+                                    .background(
+                                        Brush.radialGradient(
+                                            listOf(Color(0x334E2E79), Color.Transparent),
+                                        ),
+                                        CircleShape,
+                                    ),
+                            )
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(16.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                Column(
+                                    modifier = Modifier.weight(1f),
+                                    verticalArrangement = Arrangement.spacedBy(7.dp),
+                                ) {
+                                    HudStatusPill(
+                                        text = if (voiceActive) "VOICE LINK ACTIVE" else "SYSTEM STANDBY",
+                                        color = if (voiceActive) cyan else lavender,
+                                    )
+                                    Text(
+                                        "Olá, querido.",
+                                        color = Color(0xFFB7ADC9),
+                                        fontSize = 12.sp,
+                                    )
+                                    Text(
+                                        "Kurumi",
+                                        color = Color.White,
+                                        fontSize = 29.sp,
+                                        fontWeight = FontWeight.Bold,
+                                    )
+                                    Text(
+                                        "Estou aqui. O que deseja?",
+                                        color = muted,
+                                        fontSize = 11.sp,
+                                        lineHeight = 16.sp,
+                                    )
+                                    Spacer(Modifier.height(2.dp))
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(7.dp)
+                                                .background(
+                                                    if (voiceActive) cyan else Color(0xFF7A708C),
+                                                    CircleShape,
+                                                ),
+                                        )
+                                        Text(
+                                            state.status,
+                                            color = if (voiceActive) cyan else muted,
+                                            fontSize = 10.sp,
+                                            lineHeight = 14.sp,
+                                            maxLines = 2,
+                                        )
+                                    }
+                                }
+                                AndroidView(
+                                    factory = { context -> KurumiAvatarView(context) },
+                                    modifier = Modifier.size(126.dp),
+                                    update = { avatar -> avatar.setListening(voiceActive) },
+                                )
+                            }
+                        }
+                    }
+
+                    // At-a-glance state cards.
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        HudMetricCard(
+                            title = "MICROFONE",
+                            value = if (voiceActive) "OUVINDO" else "EM ESPERA",
+                            detail = if (state.isWidgetListening) "Widget ativo" else if (state.isListening) "Tela principal" else "Toque para iniciar",
+                            accent = if (voiceActive) cyan else lavender,
+                            modifier = Modifier.weight(1f),
+                        )
+                        HudMetricCard(
+                            title = "MINI WIDGET",
+                            value = if (state.isWidgetVisible) "CONECTADO" else "DESLIGADO",
+                            detail = if (state.isWidgetVisible) "Flutuando sobre apps" else "Disponível na tela",
+                            accent = if (state.isWidgetVisible) rose else muted,
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+
+                    HudSectionTitle("CONTROLE DE VOZ", "Fale com a Kurumi")
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Button(
+                            onClick = {
+                                if (state.isListening) {
+                                    wakeEnabled = false
+                                    stopListening()
+                                } else {
+                                    wakeEnabled = false
+                                    setWakeMode(false)
+                                    startListening()
+                                }
+                            },
+                            modifier = Modifier.weight(1f).height(54.dp),
+                            shape = RoundedCornerShape(16.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = if (state.isListening) Color(0xFF573047) else Color(0xFF60448E),
+                                contentColor = Color.White,
+                            ),
+                        ) {
+                            Icon(
+                                if (state.isListening) Icons.Default.MicOff else Icons.Default.Mic,
+                                contentDescription = null,
+                            )
+                            Spacer(Modifier.width(7.dp))
+                            Text(
+                                if (state.isListening) "Parar escuta" else "Começar a ouvir",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                wakeEnabled = !wakeEnabled
+                                setWakeMode(wakeEnabled)
+                            },
+                            modifier = Modifier.weight(1f).height(54.dp),
+                            shape = RoundedCornerShape(16.dp),
+                            border = BorderStroke(1.dp, Color(0xFF65517F)),
+                        ) {
+                            Icon(
+                                if (wakeEnabled) Icons.Default.MicOff else Icons.Default.Mic,
+                                contentDescription = null,
+                                tint = cyan,
+                            )
+                            Spacer(Modifier.width(7.dp))
+                            Text(
+                                if (wakeEnabled) "Desativar chamada" else "Ativação por voz",
+                                color = Color(0xFFE8E0F5),
+                                fontSize = 11.sp,
+                            )
+                        }
+                    }
+
+                    // Floating widget launcher.
+                    Surface(
+                        modifier = Modifier.fillMaxWidth(),
+                        color = Color(0xFF171323),
+                        shape = RoundedCornerShape(18.dp),
+                        border = BorderStroke(1.dp, Color(0x554E4166)),
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(14.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            Surface(
+                                color = Color(0xFF2A203E),
+                                shape = RoundedCornerShape(13.dp),
+                            ) {
+                                Text(
+                                    "K",
+                                    modifier = Modifier.padding(horizontal = 15.dp, vertical = 11.dp),
+                                    color = lavender,
+                                    fontSize = 20.sp,
+                                    fontWeight = FontWeight.Bold,
+                                )
+                            }
+                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                Text("Presença flutuante", color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                                Text(
+                                    if (state.isWidgetVisible) {
+                                        if (state.isWidgetListening) "Kurumi está ouvindo por cima dos aplicativos."
+                                        else "Bolinha ativa · escuta pausada."
+                                    } else "Acesse a Kurumi sem sair do aplicativo atual.",
+                                    color = muted,
+                                    fontSize = 10.sp,
+                                    lineHeight = 14.sp,
+                                )
+                            }
+                            OutlinedButton(
+                                onClick = { if (state.isWidgetVisible) disableWidget() else enableWidget() },
+                                shape = RoundedCornerShape(13.dp),
+                                border = BorderStroke(1.dp, if (state.isWidgetVisible) rose else lavender),
+                            ) {
+                                Text(
+                                    if (state.isWidgetVisible) "Desligar" else "Ativar",
+                                    color = if (state.isWidgetVisible) rose else lavender,
+                                    fontSize = 11.sp,
+                                )
+                            }
+                        }
+                    }
+
+                    HudSectionTitle("CONSOLE", "Enviar um comando")
+                    Surface(
+                        modifier = Modifier.fillMaxWidth(),
+                        color = panel,
+                        shape = RoundedCornerShape(20.dp),
+                        border = BorderStroke(1.dp, Color(0x554E4166)),
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(9.dp),
+                        ) {
+                            Text(
+                                "ENTRADA MANUAL",
+                                color = muted,
+                                fontSize = 9.sp,
+                                fontWeight = FontWeight.Bold,
+                                letterSpacing = 1.5.sp,
+                            )
+                            OutlinedTextField(
+                                value = command,
+                                onValueChange = { command = it },
+                                modifier = Modifier.fillMaxWidth(),
+                                label = { Text("Ex.: abrir WhatsApp") },
+                                singleLine = true,
+                                shape = RoundedCornerShape(14.dp),
+                            )
+                            Button(
+                                onClick = {
+                                    val current = command.trim()
+                                    if (current.isNotEmpty()) {
+                                        executeCommand(current)
+                                        command = ""
+                                    }
+                                },
+                                modifier = Modifier.fillMaxWidth().height(48.dp),
+                                enabled = command.isNotBlank(),
+                                shape = RoundedCornerShape(14.dp),
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = Color(0xFF3B3158),
+                                    contentColor = Color.White,
+                                ),
+                            ) {
+                                Text("Executar comando", fontWeight = FontWeight.SemiBold, fontSize = 12.sp)
+                            }
+                        }
+                    }
+
+                    HudSectionTitle("REGISTRO", "Última interação")
+                    Surface(
+                        modifier = Modifier.fillMaxWidth(),
+                        color = Color(0xCC171323),
+                        shape = RoundedCornerShape(20.dp),
+                        border = BorderStroke(1.dp, Color(0x554E4166)),
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(15.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Text(
+                                "VOCÊ DISSE",
+                                color = cyan,
+                                fontSize = 9.sp,
+                                fontWeight = FontWeight.Bold,
+                                letterSpacing = 1.4.sp,
+                            )
+                            Text(
+                                state.heard,
+                                color = Color(0xFFF0EAF8),
+                                fontSize = 13.sp,
+                                lineHeight = 18.sp,
+                            )
+                            Surface(
+                                modifier = Modifier.fillMaxWidth().height(1.dp),
+                                color = Color(0xFF40344F),
+                            ) {}
+                            Text(
+                                "KURUMI",
+                                color = lavender,
+                                fontSize = 9.sp,
+                                fontWeight = FontWeight.Bold,
+                                letterSpacing = 1.4.sp,
+                            )
+                            Text(
+                                state.response,
+                                color = Color(0xFFD2CADF),
+                                fontSize = 13.sp,
+                                lineHeight = 19.sp,
+                            )
+                        }
+                    }
+
+                    if (state.choices.isNotEmpty()) {
+                        HudSectionTitle("AGENDA", "Escolha um contato")
+                        Text(
+                            "Encontrei mais de uma opção. Escolha com cuidado.",
+                            color = muted,
+                            fontSize = 11.sp,
+                        )
+                        state.choices.forEachIndexed { index, contact ->
+                            OutlinedButton(
+                                onClick = { pickChoice(index) },
+                                modifier = Modifier.fillMaxWidth(),
+                                shape = RoundedCornerShape(14.dp),
+                                border = BorderStroke(1.dp, Color(0xFF55456F)),
+                            ) {
+                                Column(Modifier.fillMaxWidth()) {
+                                    Text(
+                                        "${index + 1}. ${contact.name}",
+                                        color = Color.White,
+                                        fontWeight = FontWeight.SemiBold,
+                                    )
+                                    Text(
+                                        "${contact.label.ifBlank { "Telefone" }} · ${contact.number}",
+                                        color = muted,
+                                        fontSize = 11.sp,
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    state.pendingDial?.let { contact ->
+                        Surface(
+                            modifier = Modifier.fillMaxWidth(),
+                            color = Color(0xFF241725),
+                            shape = RoundedCornerShape(20.dp),
+                            border = BorderStroke(1.dp, Color(0xFF90516C)),
+                        ) {
+                            Column(Modifier.padding(15.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                HudSectionTitle("CONFIRMAÇÃO", "Abrir discador?")
+                                Text(
+                                    "${contact.name} · ${contact.label.ifBlank { "Telefone" }}",
+                                    color = Color.White,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                                Text(contact.number, color = rose, fontSize = 14.sp)
+                                Text(
+                                    "A ligação só começa se você tocar em ligar no aplicativo Telefone.",
+                                    color = muted,
+                                    fontSize = 10.sp,
+                                    lineHeight = 15.sp,
+                                )
+                                Row(horizontalArrangement = Arrangement.spacedBy(9.dp)) {
+                                    Button(
+                                        onClick = confirmDial,
+                                        modifier = Modifier.weight(1f),
+                                        shape = RoundedCornerShape(12.dp),
+                                    ) { Text("Abrir discador", fontSize = 11.sp) }
+                                    OutlinedButton(
+                                        onClick = cancelDial,
+                                        modifier = Modifier.weight(1f),
+                                        shape = RoundedCornerShape(12.dp),
+                                    ) { Text("Cancelar", fontSize = 11.sp) }
+                                }
+                            }
+                        }
+                    }
+
+                    Text(
+                        "KURUMI CORE  ·  VOICE INTERFACE  ·  ANDROID",
+                        modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
+                        color = Color(0xFF6F687D),
+                        fontSize = 9.sp,
+                        textAlign = TextAlign.Center,
+                        letterSpacing = 1.2.sp,
+                    )
+
+                    OutlinedButton(
+                        onClick = {
                             wakeEnabled = false
                             stopListening()
-                        } else {
-                            wakeEnabled = false
-                            setWakeMode(false)
-                            startListening()
-                        }
-                    }) {
-                        Icon(
-                            if (state.isListening) Icons.Default.MicOff else Icons.Default.Mic,
-                            contentDescription = null,
-                        )
-                        Spacer(Modifier.width(6.dp))
-                        Text(if (state.isListening) "Parar microfone" else "Ouvir continuamente")
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(14.dp),
+                        border = BorderStroke(1.dp, Color(0xFF573D50)),
+                    ) {
+                        Text("Desativar toda a escuta", color = rose, fontSize = 11.sp)
                     }
-                    OutlinedButton(onClick = {
-                        wakeEnabled = !wakeEnabled
-                        setWakeMode(wakeEnabled)
-                    }) {
-                        Icon(if (wakeEnabled) Icons.Default.MicOff else Icons.Default.Mic, contentDescription = null)
-                        Spacer(Modifier.width(6.dp))
-                        Text(if (wakeEnabled) "Desativar voz" else "Ativar Kurumi")
-                    }
-                }
-
-                Spacer(Modifier.height(12.dp))
-                OutlinedButton(
-                    onClick = { if (state.isWidgetVisible) disableWidget() else enableWidget() },
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Text(if (state.isWidgetVisible) "Desativar mini widget flutuante" else "Ativar mini widget flutuante")
-                }
-                Text(
-                    if (state.isWidgetVisible) "A bolinha da Kurumi está disponível sobre os outros aplicativos."
-                    else "Crie uma bolinha flutuante para chamar a Kurumi sem abrir o aplicativo.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.secondary,
-                )
-                if (state.isWidgetVisible) {
-                    Text(
-                        if (state.isWidgetListening) "Estado da bolinha: ouvindo."
-                        else "Estado da bolinha: pausada.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.secondary,
-                    )
-                }
-
-                Spacer(Modifier.height(18.dp))
-                OutlinedTextField(
-                    value = command,
-                    onValueChange = { command = it },
-                    modifier = Modifier.fillMaxWidth(),
-                    label = { Text("Digite um comando") },
-                    singleLine = true,
-                )
-                Button(
-                    onClick = {
-                        val current = command.trim()
-                        if (current.isNotEmpty()) {
-                            executeCommand(current)
-                            command = ""
-                        }
-                    },
-                    modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
-                    enabled = command.isNotBlank(),
-                ) { Text("Executar comando") }
-
-                Spacer(Modifier.height(16.dp))
-                Card(Modifier.fillMaxWidth()) {
-                    Column(Modifier.padding(14.dp)) {
-                        Text("VOCÊ DISSE")
-                        Text(state.heard)
-                        Spacer(Modifier.height(10.dp))
-                        Text("KURUMI")
-                        Text(state.response)
-                    }
-                }
-
-                if (state.choices.isNotEmpty()) {
-                    Spacer(Modifier.height(12.dp))
-                    Text("Escolha um contato. Eu não ligo por conta própria.", style = MaterialTheme.typography.bodySmall)
-                    state.choices.forEachIndexed { index, contact ->
-                        OutlinedButton(
-                            onClick = { pickChoice(index) },
-                            modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
-                        ) {
-                            Column(Modifier.fillMaxWidth()) {
-                                Text("${index + 1}. ${contact.name}")
-                                Text("${contact.label.ifBlank { "Telefone" }} · ${contact.number}")
-                            }
-                        }
-                    }
-                }
-
-                state.pendingDial?.let { contact ->
-                    Spacer(Modifier.height(12.dp))
-                    Card(Modifier.fillMaxWidth()) {
-                        Column(Modifier.padding(14.dp)) {
-                            Text("Confirmar discador")
-                            Text("${contact.name} · ${contact.label.ifBlank { "Telefone" }}")
-                            Text(contact.number)
-                            Text(
-                                "O número só vai preenchido. A chamada começa se você tocar em ligar no app Telefone.",
-                                style = MaterialTheme.typography.bodySmall,
-                            )
-                            Spacer(Modifier.height(10.dp))
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Button(onClick = confirmDial) { Text("Abrir discador") }
-                                OutlinedButton(onClick = cancelDial) { Text("Cancelar") }
-                            }
-                        }
-                    }
-                }
-
-                Spacer(Modifier.height(12.dp))
-                Text(
-                    "Teste: ligar para mãe · encontrar João · qual o telefone da Maria · opção 2 · sim",
-                    style = MaterialTheme.typography.bodySmall,
-                )
-                Spacer(Modifier.height(8.dp))
-                Text(
-                    "Em segundo plano a Kurumi não lê contatos nem abre o discador.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.secondary,
-                )
-                Spacer(Modifier.height(4.dp))
-                OutlinedButton(onClick = {
-                    wakeEnabled = false
-                    stopListening()
-                }, modifier = Modifier.fillMaxWidth()) {
-                    Text("Desativar toda a escuta")
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun HudStatusPill(text: String, color: Color) {
+    Surface(
+        color = color.copy(alpha = 0.10f),
+        shape = RoundedCornerShape(50),
+        border = BorderStroke(1.dp, color.copy(alpha = 0.45f)),
+    ) {
+        Text(
+            text,
+            modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
+            color = color,
+            fontSize = 8.sp,
+            fontWeight = FontWeight.Bold,
+            letterSpacing = 1.sp,
+        )
+    }
+}
+
+@Composable
+private fun HudMetricCard(
+    title: String,
+    value: String,
+    detail: String,
+    accent: Color,
+    modifier: Modifier = Modifier,
+) {
+    Surface(
+        modifier = modifier,
+        color = Color(0xFF171323),
+        shape = RoundedCornerShape(17.dp),
+        border = BorderStroke(1.dp, accent.copy(alpha = 0.30f)),
+    ) {
+        Column(
+            modifier = Modifier.padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(5.dp),
+        ) {
+            Text(
+                title,
+                color = Color(0xFF9D94AE),
+                fontSize = 8.sp,
+                fontWeight = FontWeight.Bold,
+                letterSpacing = 1.2.sp,
+            )
+            Text(
+                value,
+                color = accent,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.Bold,
+            )
+            Text(
+                detail,
+                color = Color(0xFFB0A8BF),
+                fontSize = 9.sp,
+                lineHeight = 12.sp,
+            )
+        }
+    }
+}
+
+@Composable
+private fun HudSectionTitle(eyebrow: String, title: String) {
+    Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+        Text(
+            eyebrow,
+            color = Color(0xFF9D87C0),
+            fontSize = 8.sp,
+            fontWeight = FontWeight.Bold,
+            letterSpacing = 1.8.sp,
+        )
+        Text(
+            title,
+            color = Color(0xFFF0EAF8),
+            fontSize = 16.sp,
+            fontWeight = FontWeight.SemiBold,
+        )
     }
 }
