@@ -14,6 +14,7 @@ import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
 import android.speech.tts.TextToSpeech
+import android.speech.tts.UtteranceProgressListener
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.layout.Arrangement
@@ -64,6 +65,8 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
     }
     private var tts: TextToSpeech? = null
     private var ttsReady = false
+    private var utteranceCounter = 0
+    private var resumeListeningAfterContactsPermission = false
     private var pendingContactCommand: String? = null
     private var session = CommandEngine.Session()
     private val uiState = mutableStateOf(KurumiUiState())
@@ -141,7 +144,33 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
         if (ttsReady) {
             val result = tts?.setLanguage(Locale("pt", "BR"))
             if (result == TextToSpeech.LANG_MISSING_DATA || result == TextToSpeech.LANG_NOT_SUPPORTED) {
+                ttsReady = false
                 setStatus("Voz em português indisponível.")
+            } else {
+                tts?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+                    override fun onStart(utteranceId: String?) {
+                        listenHandler.post {
+                            if (continuousListening) setStatus("Kurumi está respondendo…")
+                        }
+                    }
+
+                    override fun onDone(utteranceId: String?) {
+                        listenHandler.post {
+                            if (continuousListening) scheduleListeningRestart(350L)
+                        }
+                    }
+
+                    @Deprecated("Deprecated by Android")
+                    override fun onError(utteranceId: String?) {
+                        listenHandler.post {
+                            if (continuousListening) scheduleListeningRestart(1000L)
+                        }
+                    }
+
+                    override fun onError(utteranceId: String?, errorCode: Int) {
+                        onError(utteranceId)
+                    }
+                })
             }
         }
     }
@@ -167,6 +196,12 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
         } else if (requestCode == REQUEST_CONTACTS) {
             val command = pendingContactCommand
             pendingContactCommand = null
+            val shouldResume = resumeListeningAfterContactsPermission
+            resumeListeningAfterContactsPermission = false
+            if (shouldResume) {
+                continuousListening = true
+                uiState.value = uiState.value.copy(isListening = true)
+            }
             if (grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED && command != null) {
                 runCommand(command)
             } else {
@@ -246,8 +281,8 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
                     runCommand(spoken)
                 } else {
                     setStatus("Não captei a fala. Continuarei ouvindo.")
+                    scheduleListeningRestart(700L)
                 }
-                scheduleListeningRestart(700L)
             }
             override fun onPartialResults(partialResults: Bundle?) {}
             override fun onEvent(eventType: Int, params: Bundle?) {}
@@ -259,7 +294,7 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
             putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, "pt-BR")
             putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 3)
             putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, false)
-            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 1100L)
+            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 1100)
         }
         try {
             current.startListening(intent)
@@ -292,13 +327,23 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
     }
 
     private fun say(text: String) {
-        if (ttsReady) tts?.speak(text, TextToSpeech.QUEUE_FLUSH, null, "kurumi_reply")
+        if (ttsReady) {
+            val utteranceId = "kurumi_reply_${++utteranceCounter}"
+            val result = tts?.speak(text, TextToSpeech.QUEUE_FLUSH, null, utteranceId)
+            if ((result == null || result == TextToSpeech.ERROR) && continuousListening) {
+                scheduleListeningRestart(1000L)
+            }
+        } else if (continuousListening) {
+            // Do not leave continuous recognition paused if Android TTS is unavailable.
+            scheduleListeningRestart(1000L)
+        }
     }
 
     private fun runCommand(raw: String) {
         val result = CommandEngine(this).execute(raw, allowActivityLaunch = true, session = session)
         if (result.requiresContactsPermission) {
             pendingContactCommand = raw
+            resumeListeningAfterContactsPermission = continuousListening
             stopSingleListen()
             uiState.value = uiState.value.copy(heard = raw, status = "Aguardando autorização para acessar contatos…")
             requestPermissions(arrayOf(Manifest.permission.READ_CONTACTS), REQUEST_CONTACTS)
