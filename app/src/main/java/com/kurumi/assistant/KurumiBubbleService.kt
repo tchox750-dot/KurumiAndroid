@@ -31,13 +31,23 @@ class KurumiBubbleService : Service() {
     private var statusText: TextView? = null
     private var bubbleView: KurumiAvatarView? = null
     private var listening = false
+    private var speaking = false
+    private var voiceLevel = 0f
     private var viewAdded = false
 
     private val statusReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
-            if (intent?.action != WakeWordService.ACTION_STATUS) return
-            listening = intent.getBooleanExtra(WakeWordService.EXTRA_LISTENING, false)
-            renderStatus()
+            when (intent?.action) {
+                WakeWordService.ACTION_STATUS -> {
+                    listening = intent.getBooleanExtra(WakeWordService.EXTRA_LISTENING, false)
+                    voiceLevel = intent.getFloatExtra(WakeWordService.EXTRA_VOICE_LEVEL, 0f)
+                    renderStatus()
+                }
+                ACTION_SPEECH_STATE -> {
+                    speaking = intent.getBooleanExtra(EXTRA_SPEAKING, false)
+                    renderStatus()
+                }
+            }
         }
     }
 
@@ -48,7 +58,9 @@ class KurumiBubbleService : Service() {
             return
         }
         windowManager = getSystemService(WINDOW_SERVICE) as WindowManager
-        val filter = IntentFilter(WakeWordService.ACTION_STATUS)
+        val filter = IntentFilter(WakeWordService.ACTION_STATUS).apply {
+            addAction(ACTION_SPEECH_STATE)
+        }
         if (Build.VERSION.SDK_INT >= 33) {
             registerReceiver(statusReceiver, filter, RECEIVER_NOT_EXPORTED)
         } else {
@@ -220,13 +232,16 @@ class KurumiBubbleService : Service() {
     }
 
     private fun renderStatus() {
-        statusText?.text = if (listening) "● Escuta ativa — estou ouvindo."
-        else "○ Escuta pausada — toque em começar."
-        bubbleView?.setListening(listening)
-        bubbleView?.contentDescription = if (listening) {
-            "Kurumi está ouvindo. Toque para abrir os controles."
-        } else {
-            "Chamar Kurumi. Toque para começar a ouvir."
+        statusText?.text = when {
+            speaking -> "● Kurumi está falando…"
+            listening -> "● Escuta ativa — estou ouvindo."
+            else -> "○ Escuta pausada — toque em começar."
+        }
+        bubbleView?.setVoiceState(listening, speaking, voiceLevel)
+        bubbleView?.contentDescription = when {
+            speaking -> "Kurumi está respondendo."
+            listening -> "Kurumi está ouvindo. Toque para abrir os controles."
+            else -> "Chamar Kurumi. Toque para começar a ouvir."
         }
     }
 
@@ -288,5 +303,7 @@ class KurumiBubbleService : Service() {
     companion object {
         const val ACTION_WIDGET_STATUS = "com.kurumi.assistant.action.WIDGET_STATUS"
         const val EXTRA_WIDGET_VISIBLE = "widget_visible"
+        const val ACTION_SPEECH_STATE = "com.kurumi.assistant.action.SPEECH_STATE"
+        const val EXTRA_SPEAKING = "speaking"
     }
 }
