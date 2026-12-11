@@ -19,6 +19,7 @@ import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.compose.animation.core.animateFloat
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -1145,14 +1146,14 @@ private fun HudAudioVisualizer(
                 val barWidth = (size.width - gap * (count - 1)) / count
                 val center = (count - 1) / 2f
                 repeat(count) { index ->
-                    val spread = 1f - kotlin.math.abs(index - center) / (center + 1f)
-                    val wave = 0.25f + 0.75f * kotlin.math.abs(
-                        kotlin.math.sin(index * 0.67f + animatedLevel * 2.4f + wavePhase * 2.1f),
-                    )
+                    val indexFloat = index.toFloat()
+                    val spread = 1f - kotlin.math.abs(indexFloat - center) / (center + 1f)
+                    val phase = indexFloat * 0.67f + animatedLevel * 2.4f + wavePhase * 2.1f
+                    val wave = 0.25f + 0.75f * kotlin.math.abs(kotlin.math.sin(phase.toDouble()).toFloat())
                     val base = if (active) 0.12f else 0.055f
                     val amplitude = if (active) 0.20f + animatedLevel * 0.78f else 0.13f
                     val barHeight = size.height * (base + amplitude * wave * (0.35f + spread * 0.65f))
-                    val left = index * (barWidth + gap)
+                    val left = indexFloat * (barWidth + gap)
                     drawRoundRect(
                         color = accent.copy(alpha = if (active) 0.48f + animatedLevel * 0.48f else 0.22f),
                         topLeft = androidx.compose.ui.geometry.Offset(left, (size.height - barHeight) / 2f),
