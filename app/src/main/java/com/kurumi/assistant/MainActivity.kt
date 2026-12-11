@@ -76,7 +76,20 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
 
     private val wakeReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
-            if (intent?.action != WakeWordService.ACTION_WAKE_EVENT) return
+            when (intent?.action) {
+                WakeWordService.ACTION_STATUS -> {
+                    val listening = intent.getBooleanExtra(WakeWordService.EXTRA_LISTENING, false)
+                    uiState.value = uiState.value.copy(isListening = listening)
+                    return
+                }
+                KurumiBubbleService.ACTION_WIDGET_STATUS -> {
+                    val visible = intent.getBooleanExtra(KurumiBubbleService.EXTRA_WIDGET_VISIBLE, false)
+                    uiState.value = uiState.value.copy(isWidgetVisible = visible)
+                    return
+                }
+                WakeWordService.ACTION_WAKE_EVENT -> Unit
+                else -> return
+            }
             val phrase = intent.getStringExtra(WakeWordService.EXTRA_RECOGNIZED_PHRASE).orEmpty()
             val command = intent.getStringExtra(WakeWordService.EXTRA_COMMAND).orEmpty()
             val alreadyExecuted = intent.getBooleanExtra(WakeWordService.EXTRA_EXECUTED_BACKGROUND, false)
@@ -110,7 +123,7 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
                         stopSingleListen()
                         ensureMicPermission { startWakeService() }
                     } else {
-                        stopWakeService()
+                        if (uiState.value.isWidgetVisible) pauseWakeService() else stopWakeService()
                     }
                 },
                 executeCommand = { runCommand(it) },
@@ -135,7 +148,10 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
 
     override fun onStart() {
         super.onStart()
-        val filter = IntentFilter(WakeWordService.ACTION_WAKE_EVENT)
+        val filter = IntentFilter(WakeWordService.ACTION_WAKE_EVENT).apply {
+            addAction(WakeWordService.ACTION_STATUS)
+            addAction(KurumiBubbleService.ACTION_WIDGET_STATUS)
+        }
         if (Build.VERSION.SDK_INT >= 33) {
             registerReceiver(wakeReceiver, filter, RECEIVER_NOT_EXPORTED)
         } else {
