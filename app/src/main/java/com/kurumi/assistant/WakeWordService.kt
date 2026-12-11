@@ -280,8 +280,8 @@ class WakeWordService : Service() {
             this, 1, Intent(this, MainActivity::class.java),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
-        val stopService = PendingIntent.getService(
-            this, 2, Intent(this, WakeWordService::class.java).setAction(ACTION_STOP),
+        val pauseListening = PendingIntent.getService(
+            this, 2, Intent(this, WakeWordService::class.java).setAction(ACTION_PAUSE_LISTENING),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
         return NotificationCompat.Builder(this, CHANNEL_ID)
@@ -291,7 +291,7 @@ class WakeWordService : Service() {
             .setContentIntent(openApp)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
-            .addAction(android.R.drawable.ic_media_pause, "Desativar", stopService)
+            .addAction(android.R.drawable.ic_media_pause, "Pausar escuta", pauseListening)
             .build()
     }
 
