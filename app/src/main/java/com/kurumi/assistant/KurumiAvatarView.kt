@@ -21,6 +21,8 @@ class KurumiAvatarView(context: Context) : View(context) {
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
     private var phase = 0f
     private var listening = false
+    private var speaking = false
+    private var voiceLevel = 0f
     private var animator: ValueAnimator? = null
 
     init {
@@ -30,8 +32,17 @@ class KurumiAvatarView(context: Context) : View(context) {
     }
 
     fun setListening(active: Boolean) {
-        if (listening == active) return
-        listening = active
+        setVoiceState(listening = active, speaking = speaking, level = voiceLevel)
+    }
+
+    fun setVoiceState(listening: Boolean, speaking: Boolean, level: Float) {
+        val changed = this.listening != listening ||
+            this.speaking != speaking ||
+            kotlin.math.abs(this.voiceLevel - level.coerceIn(0f, 1f)) > 0.025f
+        if (!changed) return
+        this.listening = listening
+        this.speaking = speaking
+        this.voiceLevel = level.coerceIn(0f, 1f)
         invalidate()
     }
 
@@ -67,16 +78,16 @@ class KurumiAvatarView(context: Context) : View(context) {
         val bob = sin(phase).toFloat() * 1.5f
         canvas.translate(0f, bob)
 
-        // Soft aura brightens while Kurumi is listening.
-        if (listening) {
-            paint.style = Paint.Style.FILL
-            paint.color = Color.argb(65, 205, 139, 255)
-            canvas.drawCircle(50f, 50f, 48f + sin(phase * 2f) * 1.8f, paint)
-        } else {
-            paint.style = Paint.Style.FILL
-            paint.color = Color.rgb(35, 25, 58)
-            canvas.drawCircle(50f, 50f, 48f, paint)
+        // The aura changes character with Kurumi's current voice state.
+        paint.style = Paint.Style.FILL
+        val auraColor = when {
+            speaking -> Color.argb(82, 255, 104, 151)
+            listening -> Color.argb(72, 117, 213, 235)
+            else -> Color.rgb(35, 25, 58)
         }
+        paint.color = auraColor
+        val pulse = if (listening || speaking) sin(phase * 2f) * (1.5f + voiceLevel * 3f) else 0f
+        canvas.drawCircle(50f, 50f, 48f + pulse, paint)
 
         // Twin tails behind the head.
         paint.color = Color.rgb(30, 22, 35)
@@ -145,23 +156,33 @@ class KurumiAvatarView(context: Context) : View(context) {
         drawEye(canvas, 40f, 48f, eyeHeight)
         drawEye(canvas, 60f, 48f, eyeHeight)
 
-        // Blush and a tiny smile.
+        // Blush and a mouth that moves while Text-to-Speech is speaking.
         paint.style = Paint.Style.FILL
         paint.color = Color.argb(75, 226, 93, 119)
         canvas.drawOval(RectF(30f, 55f, 41f, 60f), paint)
         canvas.drawOval(RectF(59f, 55f, 70f, 60f), paint)
-        paint.color = Color.rgb(145, 58, 77)
-        paint.style = Paint.Style.STROKE
-        paint.strokeWidth = 1.5f
-        val smile = Path().apply {
-            moveTo(46f, 62f); quadTo(50f, 66f, 54f, 62f)
-        }
-        canvas.drawPath(smile, paint)
-        paint.style = Paint.Style.FILL
 
-        // Listening indicator: a small pulsing jewel at the top.
-        if (listening) {
-            paint.color = Color.rgb(255, 105, 145)
+        if (speaking) {
+            val syllablePulse = (sin(phase * 10f) * 0.5f + 0.5f)
+            val mouthHeight = 2.2f + syllablePulse * (2.5f + voiceLevel * 7f)
+            paint.color = Color.rgb(72, 20, 43)
+            canvas.drawOval(RectF(46.5f, 60f, 53.5f, 60f + mouthHeight), paint)
+            paint.color = Color.rgb(230, 116, 142)
+            canvas.drawOval(RectF(48.5f, 61f, 51.5f, 61f + mouthHeight * 0.38f), paint)
+        } else {
+            paint.color = Color.rgb(145, 58, 77)
+            paint.style = Paint.Style.STROKE
+            paint.strokeWidth = 1.5f
+            val smile = Path().apply {
+                moveTo(46f, 62f); quadTo(50f, 66f, 54f, 62f)
+            }
+            canvas.drawPath(smile, paint)
+            paint.style = Paint.Style.FILL
+        }
+
+        // State jewel: cyan while listening, rose while speaking.
+        if (listening || speaking) {
+            paint.color = if (speaking) Color.rgb(255, 105, 145) else Color.rgb(117, 224, 245)
             canvas.drawCircle(50f, 9f, 3.2f + sin(phase * 2f) * 0.7f, paint)
         }
         canvas.restoreToCount(save)
