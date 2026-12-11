@@ -79,7 +79,7 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
             when (intent?.action) {
                 WakeWordService.ACTION_STATUS -> {
                     val listening = intent.getBooleanExtra(WakeWordService.EXTRA_LISTENING, false)
-                    uiState.value = uiState.value.copy(isListening = listening)
+                    uiState.value = uiState.value.copy(isWidgetListening = listening)
                     return
                 }
                 KurumiBubbleService.ACTION_WIDGET_STATUS -> {
@@ -507,6 +507,7 @@ private data class KurumiUiState(
     val heard: String = "—",
     val response: String = "Olá! Sou Kurumi. Como posso ajudar?",
     val isListening: Boolean = false,
+    val isWidgetListening: Boolean = false,
     val isWidgetVisible: Boolean = false,
     val choices: List<PhoneController.Contact> = emptyList(),
     val pendingDial: PhoneController.Contact? = null,
@@ -605,6 +606,14 @@ private fun KurumiScreen(
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.secondary,
                 )
+                if (state.isWidgetVisible) {
+                    Text(
+                        if (state.isWidgetListening) "Estado da bolinha: ouvindo."
+                        else "Estado da bolinha: pausada.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.secondary,
+                    )
+                }
 
                 Spacer(Modifier.height(18.dp))
                 OutlinedTextField(
