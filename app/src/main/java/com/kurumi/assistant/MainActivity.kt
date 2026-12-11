@@ -8,6 +8,8 @@ import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
@@ -55,6 +57,11 @@ import java.util.Locale
 class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
 
     private var speechRecognizer: SpeechRecognizer? = null
+    private var continuousListening = false
+    private val listenHandler = Handler(Looper.getMainLooper())
+    private val restartListening = Runnable {
+        if (continuousListening) startListeningCycle()
+    }
     private var tts: TextToSpeech? = null
     private var ttsReady = false
     private var pendingContactCommand: String? = null
@@ -91,7 +98,12 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
                     stopWakeService()
                 },
                 setWakeMode = { enabled ->
-                    if (enabled) ensureMicPermission { startWakeService() } else stopWakeService()
+                    if (enabled) {
+                        stopSingleListen()
+                        ensureMicPermission { startWakeService() }
+                    } else {
+                        stopWakeService()
+                    }
                 },
                 executeCommand = { runCommand(it) },
                 confirmDial = { confirmDial() },
@@ -113,6 +125,10 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
     }
 
     override fun onStop() {
+        if (continuousListening) {
+            stopSingleListen()
+            setStatus("Escuta contínua pausada porque a Kurumi saiu de primeiro plano.")
+        }
         try {
             unregisterReceiver(wakeReceiver)
         } catch (_: IllegalArgumentException) {
@@ -174,46 +190,105 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
         setStatus("Escuta em segundo plano desativada.")
     }
 
+    /**
+     * Keeps the microphone session active while the screen is in the foreground.
+     * SpeechRecognizer handles one utterance at a time, so each result is followed
+     * by a short pause and a fresh recognition session.
+     */
     private fun startSingleListen() {
         if (!SpeechRecognizer.isRecognitionAvailable(this)) {
-            setStatus("Reconhecimento de voz indisponível.")
+            setStatus("Reconhecimento de voz indisponível neste aparelho.")
             return
         }
         stopSingleListen()
-        speechRecognizer = SpeechRecognizer.createSpeechRecognizer(this)
-        speechRecognizer?.setRecognitionListener(object : RecognitionListener {
-            override fun onReadyForSpeech(params: Bundle?) = setStatus("Estou ouvindo…")
+        continuousListening = true
+        uiState.value = uiState.value.copy(isListening = true)
+        setStatus("Escuta contínua ativada. Pode falar; vou continuar ouvindo após cada comando.")
+        startListeningCycle()
+    }
+
+    private fun startListeningCycle() {
+        if (!continuousListening) return
+        destroySpeechRecognizer()
+
+        val current = try {
+            SpeechRecognizer.createSpeechRecognizer(this)
+        } catch (_: Exception) {
+            setStatus("Não consegui iniciar o reconhecimento. Vou tentar novamente.")
+            scheduleListeningRestart(1400L)
+            return
+        }
+        speechRecognizer = current
+        current.setRecognitionListener(object : RecognitionListener {
+            override fun onReadyForSpeech(params: Bundle?) = setStatus("Estou ouvindo. Pode falar.")
             override fun onBeginningOfSpeech() = setStatus("Ouvindo sua voz…")
             override fun onRmsChanged(rmsdB: Float) {}
             override fun onBufferReceived(buffer: ByteArray?) {}
-            override fun onEndOfSpeech() = setStatus("Processando…")
-            override fun onError(error: Int) = setStatus("Não consegui entender. Tente novamente.")
+            override fun onEndOfSpeech() = setStatus("Processando sua fala…")
+            override fun onError(error: Int) {
+                val message = when (error) {
+                    SpeechRecognizer.ERROR_NO_MATCH,
+                    SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> "Não captei a fala."
+                    SpeechRecognizer.ERROR_RECOGNIZER_BUSY -> "O reconhecimento de voz ficou ocupado."
+                    SpeechRecognizer.ERROR_NETWORK,
+                    SpeechRecognizer.ERROR_NETWORK_TIMEOUT -> "O serviço de reconhecimento está sem conexão."
+                    SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> "A permissão do microfone foi perdida."
+                    else -> "O reconhecimento falhou (código $error)."
+                }
+                setStatus("$message Tentando ouvir novamente…")
+                scheduleListeningRestart(if (error == SpeechRecognizer.ERROR_NO_MATCH ||
+                    error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT) 650L else 1400L)
+            }
             override fun onResults(results: Bundle?) {
-                val spoken = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull().orEmpty()
-                if (spoken.isNotBlank()) runCommand(spoken) else setStatus("Nenhuma fala reconhecida.")
+                val spoken = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
+                    ?.firstOrNull().orEmpty()
+                if (spoken.isNotBlank()) {
+                    runCommand(spoken)
+                } else {
+                    setStatus("Não captei a fala. Continuarei ouvindo.")
+                }
+                scheduleListeningRestart(700L)
             }
             override fun onPartialResults(partialResults: Bundle?) {}
             override fun onEvent(eventType: Int, params: Bundle?) {}
         })
+
         val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
             putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
             putExtra(RecognizerIntent.EXTRA_LANGUAGE, "pt-BR")
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, "pt-BR")
             putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 3)
+            putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, false)
+            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 1100L)
         }
         try {
-            speechRecognizer?.startListening(intent)
+            current.startListening(intent)
         } catch (_: Exception) {
-            setStatus("Falha ao iniciar o microfone.")
+            setStatus("Falha ao iniciar o microfone. Tentando novamente…")
+            scheduleListeningRestart(1400L)
         }
     }
 
-    private fun stopSingleListen() {
+    private fun scheduleListeningRestart(delayMillis: Long) {
+        if (!continuousListening) return
+        listenHandler.removeCallbacks(restartListening)
+        listenHandler.postDelayed(restartListening, delayMillis)
+    }
+
+    private fun destroySpeechRecognizer() {
         try {
             speechRecognizer?.cancel()
             speechRecognizer?.destroy()
         } catch (_: Exception) {
         }
         speechRecognizer = null
+    }
+
+    private fun stopSingleListen() {
+        continuousListening = false
+        listenHandler.removeCallbacksAndMessages(null)
+        destroySpeechRecognizer()
+        uiState.value = uiState.value.copy(isListening = false)
     }
 
     private fun say(text: String) {
@@ -224,6 +299,7 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
         val result = CommandEngine(this).execute(raw, allowActivityLaunch = true, session = session)
         if (result.requiresContactsPermission) {
             pendingContactCommand = raw
+            stopSingleListen()
             uiState.value = uiState.value.copy(heard = raw, status = "Aguardando autorização para acessar contatos…")
             requestPermissions(arrayOf(Manifest.permission.READ_CONTACTS), REQUEST_CONTACTS)
             return
@@ -255,7 +331,7 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
         uiState.value = uiState.value.copy(
             heard = heard ?: uiState.value.heard,
             response = result.message,
-            status = "Pronta para receber comandos.",
+            status = if (continuousListening) "Comando processado. Continuo ouvindo." else "Pronta para receber comandos.",
             choices = result.choices,
             pendingDial = result.pendingDial,
         )
@@ -291,6 +367,7 @@ private data class KurumiUiState(
     val status: String = "Pronta para receber comandos.",
     val heard: String = "—",
     val response: String = "Olá! Sou Kurumi. Como posso ajudar?",
+    val isListening: Boolean = false,
     val choices: List<PhoneController.Contact> = emptyList(),
     val pendingDial: PhoneController.Contact? = null,
 )
@@ -347,13 +424,21 @@ private fun KurumiScreen(
 
                 Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     Button(onClick = {
-                        wakeEnabled = false
-                        setWakeMode(false)
-                        startListening()
+                        if (state.isListening) {
+                            wakeEnabled = false
+                            stopListening()
+                        } else {
+                            wakeEnabled = false
+                            setWakeMode(false)
+                            startListening()
+                        }
                     }) {
-                        Icon(Icons.Default.Mic, contentDescription = null)
+                        Icon(
+                            if (state.isListening) Icons.Default.MicOff else Icons.Default.Mic,
+                            contentDescription = null,
+                        )
                         Spacer(Modifier.width(6.dp))
-                        Text("Falar")
+                        Text(if (state.isListening) "Parar microfone" else "Ouvir continuamente")
                     }
                     OutlinedButton(onClick = {
                         wakeEnabled = !wakeEnabled
@@ -444,8 +529,11 @@ private fun KurumiScreen(
                     color = MaterialTheme.colorScheme.secondary,
                 )
                 Spacer(Modifier.height(4.dp))
-                OutlinedButton(onClick = stopListening, modifier = Modifier.fillMaxWidth()) {
-                    Text("Parar escuta")
+                OutlinedButton(onClick = {
+                    wakeEnabled = false
+                    stopListening()
+                }, modifier = Modifier.fillMaxWidth()) {
+                    Text("Desativar toda a escuta")
                 }
             }
         }
