@@ -89,7 +89,11 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
             when (intent?.action) {
                 WakeWordService.ACTION_STATUS -> {
                     val listening = intent.getBooleanExtra(WakeWordService.EXTRA_LISTENING, false)
-                    uiState.value = uiState.value.copy(isWidgetListening = listening)
+                    val level = intent.getFloatExtra(WakeWordService.EXTRA_VOICE_LEVEL, 0f)
+                    uiState.value = uiState.value.copy(
+                        isWidgetListening = listening,
+                        voiceLevel = if (listening) level else if (uiState.value.isListening) uiState.value.voiceLevel else 0f,
+                    )
                     return
                 }
                 KurumiBubbleService.ACTION_WIDGET_STATUS -> {
@@ -193,12 +197,16 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
                 tts?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
                     override fun onStart(utteranceId: String?) {
                         listenHandler.post {
-                            if (continuousListening) setStatus("Kurumi está respondendo…")
+                            uiState.value = uiState.value.copy(isSpeaking = true, voiceLevel = 0.35f)
+                            publishSpeechActivity(true)
+                            setStatus("Kurumi está respondendo…")
                         }
                     }
 
                     override fun onDone(utteranceId: String?) {
                         listenHandler.post {
+                            uiState.value = uiState.value.copy(isSpeaking = false, voiceLevel = 0f)
+                            publishSpeechActivity(false)
                             if (continuousListening) scheduleListeningRestart(350L)
                         }
                     }
@@ -206,6 +214,8 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
                     @Deprecated("Deprecated by Android")
                     override fun onError(utteranceId: String?) {
                         listenHandler.post {
+                            uiState.value = uiState.value.copy(isSpeaking = false, voiceLevel = 0f)
+                            publishSpeechActivity(false)
                             if (continuousListening) scheduleListeningRestart(1000L)
                         }
                     }
@@ -359,11 +369,20 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
         }
         speechRecognizer = current
         current.setRecognitionListener(object : RecognitionListener {
-            override fun onReadyForSpeech(params: Bundle?) = setStatus("Estou ouvindo. Pode falar.")
+            override fun onReadyForSpeech(params: Bundle?) {
+                uiState.value = uiState.value.copy(voiceLevel = 0f)
+                setStatus("Estou ouvindo. Pode falar.")
+            }
             override fun onBeginningOfSpeech() = setStatus("Ouvindo sua voz…")
-            override fun onRmsChanged(rmsdB: Float) {}
+            override fun onRmsChanged(rmsdB: Float) {
+                val level = ((rmsdB + 2f) / 12f).coerceIn(0f, 1f)
+                uiState.value = uiState.value.copy(voiceLevel = level)
+            }
             override fun onBufferReceived(buffer: ByteArray?) {}
-            override fun onEndOfSpeech() = setStatus("Processando sua fala…")
+            override fun onEndOfSpeech() {
+                uiState.value = uiState.value.copy(voiceLevel = 0f)
+                setStatus("Processando sua fala…")
+            }
             override fun onError(error: Int) {
                 val message = when (error) {
                     SpeechRecognizer.ERROR_NO_MATCH,
@@ -427,7 +446,15 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
         continuousListening = false
         listenHandler.removeCallbacksAndMessages(null)
         destroySpeechRecognizer()
-        uiState.value = uiState.value.copy(isListening = false)
+        uiState.value = uiState.value.copy(isListening = false, voiceLevel = 0f)
+    }
+
+    private fun publishSpeechActivity(speaking: Boolean) {
+        sendBroadcast(
+            Intent(KurumiBubbleService.ACTION_SPEECH_STATE)
+                .setPackage(packageName)
+                .putExtra(KurumiBubbleService.EXTRA_SPEAKING, speaking),
+        )
     }
 
     private fun say(text: String) {
@@ -519,6 +546,8 @@ private data class KurumiUiState(
     val isListening: Boolean = false,
     val isWidgetListening: Boolean = false,
     val isWidgetVisible: Boolean = false,
+    val isSpeaking: Boolean = false,
+    val voiceLevel: Float = 0f,
     val choices: List<PhoneController.Contact> = emptyList(),
     val pendingDial: PhoneController.Contact? = null,
 )
@@ -540,6 +569,7 @@ private fun KurumiScreen(
     var command by remember { mutableStateOf("") }
     val scroll = rememberScrollState()
     val voiceActive = state.isListening || state.isWidgetListening
+    val voiceStatusActive = voiceActive || state.isSpeaking
 
     val background = Color(0xFF090811)
     val panel = Color(0xFF171323)
@@ -659,8 +689,12 @@ private fun KurumiScreen(
                                     verticalArrangement = Arrangement.spacedBy(7.dp),
                                 ) {
                                     HudStatusPill(
-                                        text = if (voiceActive) "VOICE LINK ACTIVE" else "SYSTEM STANDBY",
-                                        color = if (voiceActive) cyan else lavender,
+                                        text = when {
+                                            state.isSpeaking -> "KURUMI VOICE OUTPUT"
+                                            voiceActive -> "VOICE LINK ACTIVE"
+                                            else -> "SYSTEM STANDBY"
+                                        },
+                                        color = if (state.isSpeaking) rose else if (voiceActive) cyan else lavender,
                                     )
                                     Text(
                                         "Olá, querido.",
@@ -704,11 +738,24 @@ private fun KurumiScreen(
                                 AndroidView(
                                     factory = { context -> KurumiAvatarView(context) },
                                     modifier = Modifier.size(126.dp),
-                                    update = { avatar -> avatar.setListening(voiceActive) },
+                                    update = { avatar ->
+                                        avatar.setVoiceState(
+                                            listening = voiceActive,
+                                            speaking = state.isSpeaking,
+                                            level = state.voiceLevel,
+                                        )
+                                    },
                                 )
                             }
                         }
                     }
+
+                    HudAudioVisualizer(
+                        active = voiceStatusActive,
+                        speaking = state.isSpeaking,
+                        level = state.voiceLevel,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
 
                     // At-a-glance state cards.
                     Row(
@@ -717,9 +764,13 @@ private fun KurumiScreen(
                     ) {
                         HudMetricCard(
                             title = "MICROFONE",
-                            value = if (voiceActive) "OUVINDO" else "EM ESPERA",
+                            value = when {
+                                state.isSpeaking -> "RESPONDENDO"
+                                voiceActive -> "OUVINDO"
+                                else -> "EM ESPERA"
+                            },
                             detail = if (state.isWidgetListening) "Widget ativo" else if (state.isListening) "Tela principal" else "Toque para iniciar",
-                            accent = if (voiceActive) cyan else lavender,
+                            accent = if (state.isSpeaking) rose else if (voiceActive) cyan else lavender,
                             modifier = Modifier.weight(1f),
                         )
                         HudMetricCard(
@@ -1021,6 +1072,83 @@ private fun KurumiScreen(
         }
     }
 }
+
+@Composable
+private fun HudAudioVisualizer(
+    active: Boolean,
+    speaking: Boolean,
+    level: Float,
+    modifier: Modifier = Modifier,
+) {
+    val animatedLevel by androidx.compose.animation.core.animateFloatAsState(
+        targetValue = level.coerceIn(0f, 1f),
+        animationSpec = androidx.compose.animation.core.tween(durationMillis = 90),
+        label = "kurumi-audio-level",
+    )
+    val accent = if (speaking) Color(0xFFFF789B) else Color(0xFF78DCEB)
+    Surface(
+        modifier = modifier,
+        color = Color(0xFF171323),
+        shape = RoundedCornerShape(16.dp),
+        border = BorderStroke(1.dp, accent.copy(alpha = if (active) 0.42f else 0.18f)),
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = 13.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(7.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    "VOICE WAVEFORM",
+                    color = Color(0xFFAAA2BD),
+                    fontSize = 8.sp,
+                    fontWeight = FontWeight.Bold,
+                    letterSpacing = 1.4.sp,
+                )
+                Text(
+                    when {
+                        speaking -> "SAÍDA DE ÁUDIO"
+                        active -> "CAPTANDO ÁUDIO"
+                        else -> "SEM ATIVIDADE"
+                    },
+                    color = if (active) accent else Color(0xFF777083),
+                    fontSize = 8.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    letterSpacing = 0.7.sp,
+                )
+            }
+            androidx.compose.foundation.Canvas(
+                modifier = Modifier.fillMaxWidth().height(34.dp),
+            ) {
+                val count =  thirtyOne
+                val gap = 3.dp.toPx()
+                val barWidth = (size.width - gap * (count - 1)) / count
+                val center = (count - 1) / 2f
+                repeat(count) { index ->
+                    val spread = 1f - kotlin.math.abs(index - center) / (center + 1f)
+                    val wave = 0.25f + 0.75f * kotlin.math.abs(
+                        kotlin.math.sin(index * 0.67f + animatedLevel * 2.4f),
+                    )
+                    val base = if (active) 0.12f else 0.055f
+                    val amplitude = if (active) 0.20f + animatedLevel * 0.78f else 0.13f
+                    val barHeight = size.height * (base + amplitude * wave * (0.35f + spread * 0.65f))
+                    val left = index * (barWidth + gap)
+                    drawRoundRect(
+                        color = accent.copy(alpha = if (active) 0.48f + animatedLevel * 0.48f else 0.22f),
+                        topLeft = androidx.compose.ui.geometry.Offset(left, (size.height - barHeight) / 2f),
+                        size = androidx.compose.ui.geometry.Size(barWidth, barHeight),
+                        cornerRadius = androidx.compose.ui.geometry.CornerRadius(barWidth / 2f),
+                    )
+                }
+            }
+        }
+    }
+}
+
+private const val thirtyOne = 31
 
 @Composable
 private fun HudStatusPill(text: String, color: Color) {
