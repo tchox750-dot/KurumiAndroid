@@ -29,7 +29,7 @@ class KurumiBubbleService : Service() {
     private var root: LinearLayout? = null
     private var panel: LinearLayout? = null
     private var statusText: TextView? = null
-    private var bubbleView: TextView? = null
+    private var bubbleView: KurumiAvatarView? = null
     private var listening = false
     private var viewAdded = false
 
@@ -123,13 +123,7 @@ class KurumiBubbleService : Service() {
 
         container.addView(panel, LinearLayout.LayoutParams(dp(224), LinearLayout.LayoutParams.WRAP_CONTENT))
 
-        val bubble = TextView(this).apply {
-            text = "K"
-            textSize = 22f
-            gravity = Gravity.CENTER
-            setTextColor(Color.WHITE)
-            typeface = android.graphics.Typeface.DEFAULT_BOLD
-            background = rounded(Color.rgb(63, 44, 105), dp(32), Color.rgb(184, 150, 255), dp(2))
+        val bubble = KurumiAvatarView(this).apply {
             elevation = dp(8).toFloat()
             contentDescription = "Chamar Kurumi e abrir os controles de voz"
             setOnClickListener {
@@ -228,11 +222,7 @@ class KurumiBubbleService : Service() {
     private fun renderStatus() {
         statusText?.text = if (listening) "● Escuta ativa — estou ouvindo."
         else "○ Escuta pausada — toque em começar."
-        bubbleView?.background = if (listening) {
-            rounded(Color.rgb(111, 53, 142), dp(32), Color.rgb(226, 185, 255), dp(2))
-        } else {
-            rounded(Color.rgb(63, 44, 105), dp(32), Color.rgb(184, 150, 255), dp(2))
-        }
+        bubbleView?.setListening(listening)
         bubbleView?.contentDescription = if (listening) {
             "Kurumi está ouvindo. Toque para abrir os controles."
         } else {
