@@ -165,6 +165,7 @@ class KurumiBubbleService : Service() {
         try {
             windowManager.addView(container, windowParams)
             viewAdded = true
+            publishWidgetState(true)
         } catch (_: Exception) {
             viewAdded = false
             stopSelf()
@@ -224,6 +225,14 @@ class KurumiBubbleService : Service() {
         else "○ Escuta pausada — toque em começar."
     }
 
+    private fun publishWidgetState(visible: Boolean) {
+        sendBroadcast(
+            Intent(ACTION_WIDGET_STATUS)
+                .setPackage(packageName)
+                .putExtra(EXTRA_WIDGET_VISIBLE, visible),
+        )
+    }
+
     private fun actionText(textValue: String, textColor: Int, click: () -> Unit): TextView {
         return TextView(this).apply {
             text = textValue
@@ -260,6 +269,8 @@ class KurumiBubbleService : Service() {
                 windowManager.removeView(root)
             } catch (_: Exception) { }
         }
+        if (viewAdded) publishWidgetState(false)
+        viewAdded = false
         root = null
         panel = null
         statusText = null
@@ -267,4 +278,9 @@ class KurumiBubbleService : Service() {
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
+
+    companion object {
+        const val ACTION_WIDGET_STATUS = "com.kurumi.assistant.action.WIDGET_STATUS"
+        const val EXTRA_WIDGET_VISIBLE = "widget_visible"
+    }
 }
