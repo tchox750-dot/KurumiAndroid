@@ -71,9 +71,10 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
 
     private var speechRecognizer: SpeechRecognizer? = null
     private var continuousListening = false
+    private var ttsSpeaking = false
     private val listenHandler = Handler(Looper.getMainLooper())
     private val restartListening = Runnable {
-        if (continuousListening) startListeningCycle()
+        if (continuousListening && !ttsSpeaking) startListeningCycle()
     }
     private var tts: TextToSpeech? = null
     private var ttsReady = false
@@ -198,6 +199,7 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
                     override fun onStart(utteranceId: String?) {
                         listenHandler.post {
                             // Never let the microphone recognizer capture Kurumi's own TTS output.
+                            ttsSpeaking = true
                             listenHandler.removeCallbacks(restartListening)
                             destroySpeechRecognizer()
                             uiState.value = uiState.value.copy(isSpeaking = true, voiceLevel = 0.35f)
@@ -208,6 +210,7 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
 
                     override fun onDone(utteranceId: String?) {
                         listenHandler.post {
+                            ttsSpeaking = false
                             uiState.value = uiState.value.copy(isSpeaking = false, voiceLevel = 0f)
                             publishSpeechActivity(false)
                             if (continuousListening) scheduleListeningRestart(350L)
@@ -217,6 +220,7 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
                     @Deprecated("Deprecated by Android")
                     override fun onError(utteranceId: String?) {
                         listenHandler.post {
+                            ttsSpeaking = false
                             uiState.value = uiState.value.copy(isSpeaking = false, voiceLevel = 0f)
                             publishSpeechActivity(false)
                             if (continuousListening) scheduleListeningRestart(1000L)
@@ -360,7 +364,7 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
     }
 
     private fun startListeningCycle() {
-        if (!continuousListening) return
+        if (!continuousListening || ttsSpeaking) return
         destroySpeechRecognizer()
 
         val current = try {
@@ -431,7 +435,7 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
     }
 
     private fun scheduleListeningRestart(delayMillis: Long) {
-        if (!continuousListening) return
+        if (!continuousListening || ttsSpeaking) return
         listenHandler.removeCallbacks(restartListening)
         listenHandler.postDelayed(restartListening, delayMillis)
     }
