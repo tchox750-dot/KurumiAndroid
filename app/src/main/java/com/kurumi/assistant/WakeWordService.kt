@@ -131,11 +131,12 @@ class WakeWordService : Service() {
         listenOnce()
     }
 
-    private fun publishListeningState(listening: Boolean) {
+    private fun publishListeningState(listening: Boolean, voiceLevel: Float = 0f) {
         sendBroadcast(
             Intent(ACTION_STATUS)
                 .setPackage(packageName)
-                .putExtra(EXTRA_LISTENING, listening),
+                .putExtra(EXTRA_LISTENING, listening)
+                .putExtra(EXTRA_VOICE_LEVEL, voiceLevel.coerceIn(0f, 1f)),
         )
     }
 
@@ -155,8 +156,13 @@ class WakeWordService : Service() {
                 publishListeningState(true)
                 updateNotification("Kurumi está ouvindo a palavra de ativação.")
             }
-            override fun onBeginningOfSpeech() { }
-            override fun onRmsChanged(rmsdB: Float) { }
+            override fun onBeginningOfSpeech() {
+                publishListeningState(true, 0.12f)
+            }
+            override fun onRmsChanged(rmsdB: Float) {
+                val level = ((rmsdB + 2f) / 12f).coerceIn(0f, 1f)
+                publishListeningState(true, level)
+            }
             override fun onBufferReceived(buffer: ByteArray?) { }
             override fun onEndOfSpeech() { }
             override fun onError(error: Int) {
@@ -333,6 +339,7 @@ class WakeWordService : Service() {
         const val ACTION_PAUSE_LISTENING = "com.kurumi.assistant.action.PAUSE_LISTENING"
         const val ACTION_STATUS = "com.kurumi.assistant.action.VOICE_STATUS"
         const val EXTRA_LISTENING = "listening"
+        const val EXTRA_VOICE_LEVEL = "voice_level"
         const val ACTION_WAKE_EVENT = "com.kurumi.assistant.action.WAKE_EVENT"
         const val EXTRA_RECOGNIZED_PHRASE = "recognized_phrase"
         const val EXTRA_COMMAND = "command"
