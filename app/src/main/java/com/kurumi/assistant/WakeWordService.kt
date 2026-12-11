@@ -30,6 +30,13 @@ class WakeWordService : Service() {
     private var active = false
     private var restarting = false
     private var awaitingCommand = false
+    private var consecutiveErrors = 0
+    private val clearAwaitingCommand = Runnable {
+        if (awaitingCommand) {
+            awaitingCommand = false
+            updateNotification("Aguardando a palavra de ativação Kurumi.")
+        }
+    }
 
     override fun onCreate() {
         super.onCreate()
@@ -87,18 +94,47 @@ class WakeWordService : Service() {
         recognizer = current
         current.setRecognitionListener(object : RecognitionListener {
             override fun onReadyForSpeech(params: Bundle?) {
+                consecutiveErrors = 0
                 updateNotification("Kurumi está ouvindo a palavra de ativação.")
             }
             override fun onBeginningOfSpeech() { }
             override fun onRmsChanged(rmsdB: Float) { }
             override fun onBufferReceived(buffer: ByteArray?) { }
             override fun onEndOfSpeech() { }
-            override fun onError(error: Int) { scheduleRestart(900) }
+            override fun onError(error: Int) {
+                if (error == SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS) {
+                    updateNotification("A permissão do microfone foi revogada. Reative a escuta pela Kurumi.")
+                    stopListening()
+                    stopForeground(STOP_FOREGROUND_REMOVE)
+                    stopSelf()
+                    return
+                }
+                consecutiveErrors += 1
+                val message = when (error) {
+                    SpeechRecognizer.ERROR_NO_MATCH,
+                    SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> "Não ouvi uma frase completa."
+                    SpeechRecognizer.ERROR_RECOGNIZER_BUSY -> "O serviço de voz ficou ocupado."
+                    SpeechRecognizer.ERROR_NETWORK,
+                    SpeechRecognizer.ERROR_NETWORK_TIMEOUT -> "A conexão do serviço de voz falhou."
+                    SpeechRecognizer.ERROR_TOO_MANY_REQUESTS -> "O serviço de voz limitou as tentativas."
+                    else -> "Falha no reconhecimento (código $error)."
+                }
+                val delay = when (error) {
+                    SpeechRecognizer.ERROR_NO_MATCH,
+                    SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> 700L
+                    SpeechRecognizer.ERROR_RECOGNIZER_BUSY,
+                    SpeechRecognizer.ERROR_TOO_MANY_REQUESTS -> 2500L
+                    else -> (1000L * consecutiveErrors).coerceAtMost(5000L)
+                }
+                updateNotification("$message Vou tentar novamente.")
+                scheduleRestart(delay)
+            }
             override fun onResults(results: Bundle?) {
+                consecutiveErrors = 0
                 val phrase = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
                     ?.firstOrNull().orEmpty()
                 handlePhrase(phrase)
-                scheduleRestart(650)
+                scheduleRestart(700)
             }
             override fun onPartialResults(partialResults: Bundle?) { }
             override fun onEvent(eventType: Int, params: Bundle?) { }
@@ -110,6 +146,7 @@ class WakeWordService : Service() {
             putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, "pt-BR")
             putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 3)
             putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, false)
+            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 1100L)
         }
         try {
             current.startListening(speechIntent)
@@ -122,14 +159,22 @@ class WakeWordService : Service() {
         if (raw.isBlank()) return
         val normalized = raw.trim()
         val lower = normalized.lowercase(Locale("pt", "BR"))
-        val wakeIndex = lower.indexOf("kurumi")
+        // Speech-to-text can occasionally render the name as "Curumi" or "Kurume".
+        val wakeMatch = Regex("\\b(kurumi|curumi|kurume|kurumy)\\b", RegexOption.IGNORE_CASE)
+            .find(lower)
         val command = when {
-            wakeIndex >= 0 -> normalized.substring(wakeIndex + "kurumi".length)
+            wakeMatch != null -> normalized.substring(wakeMatch.range.last + 1)
                 .trim(' ', ',', '.', '!', '?', ':')
             awaitingCommand -> normalized
             else -> return
         }
         awaitingCommand = command.isBlank()
+        if (awaitingCommand) {
+            handler.removeCallbacks(clearAwaitingCommand)
+            handler.postDelayed(clearAwaitingCommand, 8_000L)
+        } else {
+            handler.removeCallbacks(clearAwaitingCommand)
+        }
         val executedInBackground = command.isNotBlank() && handleSafeBackgroundCommand(command)
         val broadcast = Intent(ACTION_WAKE_EVENT).setPackage(packageName)
             .putExtra(EXTRA_RECOGNIZED_PHRASE, normalized)
