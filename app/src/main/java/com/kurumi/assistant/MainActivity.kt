@@ -197,6 +197,9 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
                 tts?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
                     override fun onStart(utteranceId: String?) {
                         listenHandler.post {
+                            // Never let the microphone recognizer capture Kurumi's own TTS output.
+                            listenHandler.removeCallbacks(restartListening)
+                            destroySpeechRecognizer()
                             uiState.value = uiState.value.copy(isSpeaking = true, voiceLevel = 0.35f)
                             publishSpeechActivity(true)
                             setStatus("Kurumi está respondendo…")
