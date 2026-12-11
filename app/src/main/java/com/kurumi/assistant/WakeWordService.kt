@@ -32,6 +32,7 @@ class WakeWordService : Service() {
     private var restarting = false
     private var awaitingCommand = false
     private var consecutiveErrors = 0
+    private val voicePreferences by lazy { getSharedPreferences("kurumi_voice_state", MODE_PRIVATE) }
     private val clearAwaitingCommand = Runnable {
         if (awaitingCommand) {
             awaitingCommand = false
@@ -47,19 +48,36 @@ class WakeWordService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
             ACTION_STOP -> {
+                voicePreferences.edit().putBoolean(KEY_WANTS_LISTENING, false).apply()
                 stopListening()
                 if (foregroundStarted) stopForeground(STOP_FOREGROUND_REMOVE)
                 foregroundStarted = false
                 stopSelf()
                 return START_NOT_STICKY
             }
-            ACTION_WIDGET_IDLE -> startWidgetIdle()
-            ACTION_RESUME_LISTENING -> startListening()
+            ACTION_WIDGET_IDLE -> {
+                voicePreferences.edit().putBoolean(KEY_WANTS_LISTENING, false).apply()
+                startWidgetIdle()
+            }
+            ACTION_RESUME_LISTENING -> {
+                voicePreferences.edit().putBoolean(KEY_WANTS_LISTENING, true).apply()
+                startListening()
+            }
             ACTION_PAUSE_LISTENING -> {
+                voicePreferences.edit().putBoolean(KEY_WANTS_LISTENING, false).apply()
                 stopListening()
                 updateNotification("Widget da Kurumi ativo. Escuta pausada.")
             }
-            ACTION_START, null -> startListening()
+            ACTION_START -> {
+                voicePreferences.edit().putBoolean(KEY_WANTS_LISTENING, true).apply()
+                startListening()
+            }
+            null -> {
+                // On a sticky restart, preserve the user's last selected state.
+                // In particular, do not reactivate the microphone after a pause.
+                if (voicePreferences.getBoolean(KEY_WANTS_LISTENING, false)) startListening()
+                else startWidgetIdle()
+            }
         }
         return START_STICKY
     }
@@ -321,5 +339,6 @@ class WakeWordService : Service() {
         const val EXTRA_EXECUTED_BACKGROUND = "executed_background"
         private const val CHANNEL_ID = "kurumi_voice_activation"
         private const val NOTIFICATION_ID = 4101
+        private const val KEY_WANTS_LISTENING = "wants_listening"
     }
 }
