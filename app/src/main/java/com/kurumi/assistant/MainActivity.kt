@@ -6,10 +6,12 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.provider.Settings
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
@@ -67,6 +69,7 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
     private var ttsReady = false
     private var utteranceCounter = 0
     private var resumeListeningAfterContactsPermission = false
+    private var pendingWidgetPermission = false
     private var pendingContactCommand: String? = null
     private var session = CommandEngine.Session()
     private val uiState = mutableStateOf(KurumiUiState())
@@ -98,8 +101,10 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
                 },
                 stopListening = {
                     stopSingleListen()
-                    stopWakeService()
+                    if (uiState.value.isWidgetVisible) pauseWakeService() else stopWakeService()
                 },
+                enableWidget = { enableBubbleWidget() },
+                disableWidget = { disableBubbleWidget() },
                 setWakeMode = { enabled ->
                     if (enabled) {
                         stopSingleListen()
@@ -113,6 +118,18 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
                 cancelDial = { cancelDial() },
                 pickChoice = { pickChoice(it) },
             )
+        }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        if (pendingWidgetPermission) {
+            pendingWidgetPermission = false
+            if (Settings.canDrawOverlays(this)) {
+                ensureMicPermission { startBubbleWidgetNow() }
+            } else {
+                setStatus("A permissão para mostrar a bolinha não foi concedida.")
+            }
         }
     }
 
@@ -220,9 +237,70 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
         }
     }
 
+    private fun pauseWakeService() {
+        try {
+            startService(
+                Intent(this, WakeWordService::class.java)
+                    .setAction(WakeWordService.ACTION_PAUSE_LISTENING),
+            )
+            setStatus("Escuta pausada. A bolinha continua disponível.")
+        } catch (_: Exception) {
+            setStatus("Não consegui pausar a escuta.")
+        }
+    }
+
     private fun stopWakeService() {
-        stopService(Intent(this, WakeWordService::class.java))
+        try {
+            startService(
+                Intent(this, WakeWordService::class.java)
+                    .setAction(WakeWordService.ACTION_STOP),
+            )
+        } catch (_: Exception) {
+            stopService(Intent(this, WakeWordService::class.java))
+        }
         setStatus("Escuta em segundo plano desativada.")
+    }
+
+    private fun enableBubbleWidget() {
+        if (!Settings.canDrawOverlays(this)) {
+            pendingWidgetPermission = true
+            setStatus("Autorize a janela flutuante para colocar a Kurumi sobre os aplicativos.")
+            try {
+                startActivity(
+                    Intent(
+                        Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                        Uri.parse("package:$packageName"),
+                    ),
+                )
+            } catch (_: Exception) {
+                pendingWidgetPermission = false
+                setStatus("Não consegui abrir a tela de permissão da janela flutuante.")
+            }
+            return
+        }
+        ensureMicPermission { startBubbleWidgetNow() }
+    }
+
+    private fun startBubbleWidgetNow() {
+        try {
+            ContextCompat.startForegroundService(
+                this,
+                Intent(this, WakeWordService::class.java)
+                    .setAction(WakeWordService.ACTION_WIDGET_IDLE),
+            )
+            startService(Intent(this, KurumiBubbleService::class.java))
+            uiState.value = uiState.value.copy(isWidgetVisible = true)
+            setStatus("Mini widget da Kurumi ativado. Toque na bolinha para começar a ouvir.")
+        } catch (_: Exception) {
+            uiState.value = uiState.value.copy(isWidgetVisible = false)
+            setStatus("Não consegui ativar o mini widget. Confira as permissões e tente novamente.")
+        }
+    }
+
+    private fun disableBubbleWidget() {
+        stopService(Intent(this, KurumiBubbleService::class.java))
+        stopWakeService()
+        uiState.value = uiState.value.copy(isWidgetVisible = false)
     }
 
     /**
@@ -413,6 +491,7 @@ private data class KurumiUiState(
     val heard: String = "—",
     val response: String = "Olá! Sou Kurumi. Como posso ajudar?",
     val isListening: Boolean = false,
+    val isWidgetVisible: Boolean = false,
     val choices: List<PhoneController.Contact> = emptyList(),
     val pendingDial: PhoneController.Contact? = null,
 )
@@ -423,6 +502,8 @@ private fun KurumiScreen(
     startListening: () -> Unit,
     stopListening: () -> Unit,
     setWakeMode: (Boolean) -> Unit,
+    enableWidget: () -> Unit,
+    disableWidget: () -> Unit,
     executeCommand: (String) -> Unit,
     confirmDial: () -> Unit,
     cancelDial: () -> Unit,
@@ -494,6 +575,20 @@ private fun KurumiScreen(
                         Text(if (wakeEnabled) "Desativar voz" else "Ativar Kurumi")
                     }
                 }
+
+                Spacer(Modifier.height(12.dp))
+                OutlinedButton(
+                    onClick = { if (state.isWidgetVisible) disableWidget() else enableWidget() },
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text(if (state.isWidgetVisible) "Desativar mini widget flutuante" else "Ativar mini widget flutuante")
+                }
+                Text(
+                    if (state.isWidgetVisible) "A bolinha da Kurumi está disponível sobre os outros aplicativos."
+                    else "Crie uma bolinha flutuante para chamar a Kurumi sem abrir o aplicativo.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.secondary,
+                )
 
                 Spacer(Modifier.height(18.dp))
                 OutlinedTextField(
