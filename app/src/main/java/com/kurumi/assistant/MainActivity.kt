@@ -1085,6 +1085,16 @@ private fun HudAudioVisualizer(
         animationSpec = androidx.compose.animation.core.tween(durationMillis = 90),
         label = "kurumi-audio-level",
     )
+    val waveTransition = androidx.compose.animation.core.rememberInfiniteTransition(label = "kurumi-wave-motion")
+    val wavePhase by waveTransition.animateFloat(
+        initialValue = 0f,
+        targetValue = (2f * kotlin.math.PI).toFloat(),
+        animationSpec = androidx.compose.animation.core.infiniteRepeatable(
+            animation = androidx.compose.animation.core.tween(durationMillis = 1100),
+            repeatMode = androidx.compose.animation.core.RepeatMode.Restart,
+        ),
+        label = "kurumi-wave-phase",
+    )
     val accent = if (speaking) Color(0xFFFF789B) else Color(0xFF78DCEB)
     Surface(
         modifier = modifier,
@@ -1130,7 +1140,7 @@ private fun HudAudioVisualizer(
                 repeat(count) { index ->
                     val spread = 1f - kotlin.math.abs(index - center) / (center + 1f)
                     val wave = 0.25f + 0.75f * kotlin.math.abs(
-                        kotlin.math.sin(index * 0.67f + animatedLevel * 2.4f),
+                        kotlin.math.sin(index * 0.67f + animatedLevel * 2.4f + wavePhase * 2.1f),
                     )
                     val base = if (active) 0.12f else 0.055f
                     val amplitude = if (active) 0.20f + animatedLevel * 0.78f else 0.13f
