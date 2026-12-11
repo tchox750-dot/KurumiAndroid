@@ -28,6 +28,7 @@ class WakeWordService : Service() {
     private var recognizer: SpeechRecognizer? = null
     private val handler = Handler(Looper.getMainLooper())
     private var active = false
+    private var foregroundStarted = false
     private var restarting = false
     private var awaitingCommand = false
     private var consecutiveErrors = 0
@@ -47,39 +48,77 @@ class WakeWordService : Service() {
         when (intent?.action) {
             ACTION_STOP -> {
                 stopListening()
-                stopForeground(STOP_FOREGROUND_REMOVE)
+                if (foregroundStarted) stopForeground(STOP_FOREGROUND_REMOVE)
+                foregroundStarted = false
                 stopSelf()
                 return START_NOT_STICKY
+            }
+            ACTION_WIDGET_IDLE -> startWidgetIdle()
+            ACTION_RESUME_LISTENING -> startListening()
+            ACTION_PAUSE_LISTENING -> {
+                stopListening()
+                updateNotification("Widget da Kurumi ativo. Escuta pausada.")
             }
             ACTION_START, null -> startListening()
         }
         return START_STICKY
     }
 
+    private fun ensureForeground() {
+        if (foregroundStarted) return
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            startForeground(
+                NOTIFICATION_ID,
+                buildNotification("Preparando reconhecimento de voz…"),
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE,
+            )
+        } else {
+            startForeground(NOTIFICATION_ID, buildNotification("Preparando reconhecimento de voz…"))
+        }
+        foregroundStarted = true
+    }
+
+    private fun startWidgetIdle() {
+        try {
+            // Start this service while MainActivity is visible. The floating widget
+            // can then pause/resume recognition without creating a new microphone FGS.
+            ensureForeground()
+            stopListening()
+            updateNotification("Widget da Kurumi pronto. Toque na bolinha para ouvir.")
+        } catch (_: Exception) {
+            publishListeningState(false)
+            updateNotification("Não consegui preparar a escuta. Abra a Kurumi e tente novamente.")
+            stopSelf()
+        }
+    }
+
     private fun startListening() {
         if (active) return
         try {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                startForeground(
-                    NOTIFICATION_ID,
-                    buildNotification("Preparando reconhecimento de voz…"),
-                    ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
-                )
-            } else {
-                startForeground(NOTIFICATION_ID, buildNotification("Preparando reconhecimento de voz…"))
-            }
-        } catch (_: SecurityException) {
+            ensureForeground()
+        } catch (_: Exception) {
             active = false
+            publishListeningState(false)
             stopSelf()
             return
         }
         if (!SpeechRecognizer.isRecognitionAvailable(this)) {
             updateNotification("Reconhecimento de voz indisponível neste aparelho.")
+            publishListeningState(false)
             stopSelf()
             return
         }
         active = true
+        publishListeningState(true)
         listenOnce()
+    }
+
+    private fun publishListeningState(listening: Boolean) {
+        sendBroadcast(
+            Intent(ACTION_STATUS)
+                .setPackage(packageName)
+                .putExtra(EXTRA_LISTENING, listening),
+        )
     }
 
     private fun listenOnce() {
@@ -95,6 +134,7 @@ class WakeWordService : Service() {
         current.setRecognitionListener(object : RecognitionListener {
             override fun onReadyForSpeech(params: Bundle?) {
                 consecutiveErrors = 0
+                publishListeningState(true)
                 updateNotification("Kurumi está ouvindo a palavra de ativação.")
             }
             override fun onBeginningOfSpeech() { }
@@ -105,7 +145,8 @@ class WakeWordService : Service() {
                 if (error == SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS) {
                     updateNotification("A permissão do microfone foi revogada. Reative a escuta pela Kurumi.")
                     stopListening()
-                    stopForeground(STOP_FOREGROUND_REMOVE)
+                    if (foregroundStarted) stopForeground(STOP_FOREGROUND_REMOVE)
+                    foregroundStarted = false
                     stopSelf()
                     return
                 }
@@ -220,6 +261,7 @@ class WakeWordService : Service() {
         awaitingCommand = false
         handler.removeCallbacksAndMessages(null)
         destroyRecognizer()
+        publishListeningState(false)
     }
 
     private fun createNotificationChannel() {
@@ -268,6 +310,11 @@ class WakeWordService : Service() {
     companion object {
         const val ACTION_START = "com.kurumi.assistant.action.START_WAKE"
         const val ACTION_STOP = "com.kurumi.assistant.action.STOP_WAKE"
+        const val ACTION_WIDGET_IDLE = "com.kurumi.assistant.action.WIDGET_IDLE"
+        const val ACTION_RESUME_LISTENING = "com.kurumi.assistant.action.RESUME_LISTENING"
+        const val ACTION_PAUSE_LISTENING = "com.kurumi.assistant.action.PAUSE_LISTENING"
+        const val ACTION_STATUS = "com.kurumi.assistant.action.VOICE_STATUS"
+        const val EXTRA_LISTENING = "listening"
         const val ACTION_WAKE_EVENT = "com.kurumi.assistant.action.WAKE_EVENT"
         const val EXTRA_RECOGNIZED_PHRASE = "recognized_phrase"
         const val EXTRA_COMMAND = "command"
