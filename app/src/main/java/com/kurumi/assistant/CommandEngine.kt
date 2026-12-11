@@ -8,6 +8,7 @@ import android.content.pm.PackageManager
 import android.media.AudioManager
 import android.net.Uri
 import android.provider.AlarmClock
+import android.provider.ContactsContract
 import android.provider.Settings
 
 /**
@@ -160,8 +161,10 @@ class CommandEngine(private val context: Context) {
         }
 
         val appRequest = when {
+            command.startsWith("quero abrir ") -> command.removePrefix("quero abrir ")
             command.startsWith("abrir ") -> command.removePrefix("abrir ")
             command.startsWith("abra ") -> command.removePrefix("abra ")
+            command.startsWith("abre ") -> command.removePrefix("abre ")
             command.startsWith("iniciar ") -> command.removePrefix("iniciar ")
             command.startsWith("executar ") -> command.removePrefix("executar ")
             else -> null
@@ -171,9 +174,12 @@ class CommandEngine(private val context: Context) {
 
         return when (command) {
             "youtube" -> Action.OpenApp("youtube")
-            "whatsapp" -> Action.OpenApp("whatsapp")
+            "whatsapp", "whats app" -> Action.OpenApp("whatsapp")
+            "whatsapp business" -> Action.OpenApp("whatsapp business")
+            "zap", "zapzap", "whats" -> Action.OpenApp("whatsapp")
             "instagram" -> Action.OpenApp("instagram")
             "chrome", "google chrome" -> Action.OpenApp("chrome")
+            "contatos", "contato", "agenda", "minha agenda" -> Action.OpenApp("contatos")
             else -> Action.Unknown(original)
         }
     }
@@ -322,15 +328,32 @@ class CommandEngine(private val context: Context) {
 
     private fun openApp(requestedName: String): Result {
         val wanted = ContactMatch.normalize(requestedName)
-        val knownPackages = mapOf(
-            "youtube" to "com.google.android.youtube",
-            "whatsapp" to "com.whatsapp",
-            "instagram" to "com.instagram.android",
-            "chrome" to "com.android.chrome",
-        )
-        val packageName = knownPackages.entries.firstOrNull { wanted.contains(ContactMatch.normalize(it.key)) }?.value
-        val directIntent = packageName?.let { context.packageManager.getLaunchIntentForPackage(it) }
-        if (directIntent != null) return launchIntent(directIntent, "Abrindo ${requestedName}.")
+
+        if (wanted in setOf("contato", "contatos", "agenda", "minha agenda", "lista de contatos", "meus contatos")) {
+            val contactsIntent = Intent(Intent.ACTION_VIEW, ContactsContract.Contacts.CONTENT_URI)
+            return launchIntent(contactsIntent, "Abrindo seus contatos.")
+        }
+
+        val packageCandidates = when {
+            wanted.contains("whatsapp business") -> listOf("com.whatsapp.w4b", "com.whatsapp")
+            wanted.contains("whatsapp") || wanted in setOf("zap", "zapzap", "whats", "whats app") ->
+                listOf("com.whatsapp", "com.whatsapp.w4b")
+            wanted.contains("youtube") -> listOf("com.google.android.youtube")
+            wanted.contains("instagram") -> listOf("com.instagram.android")
+            wanted.contains("chrome") -> listOf("com.android.chrome")
+            else -> emptyList()
+        }
+        val directIntent = packageCandidates.firstNotNullOfOrNull {
+            context.packageManager.getLaunchIntentForPackage(it)
+        }
+        if (directIntent != null) {
+            val displayName = if (wanted.contains("whatsapp") || wanted in setOf("zap", "zapzap", "whats", "whats app")) {
+                "WhatsApp"
+            } else {
+                requestedName
+            }
+            return launchIntent(directIntent, "Abrindo $displayName.")
+        }
 
         val launcherIntent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
         val matches = try {
@@ -339,11 +362,23 @@ class CommandEngine(private val context: Context) {
         } catch (_: Exception) {
             emptyList()
         }
-        val match = matches.firstOrNull { info ->
-            val label = info.loadLabel(context.packageManager).toString()
-            val normalized = ContactMatch.normalize(label)
-            normalized == wanted || normalized.contains(wanted)
-        } ?: return Result("Não encontrei um aplicativo chamado $requestedName.", false)
+        val match = matches
+            .map { info ->
+                val label = info.loadLabel(context.packageManager).toString()
+                val normalized = ContactMatch.normalize(label)
+                val score = when {
+                    normalized == wanted -> 3
+                    normalized.startsWith(wanted) -> 2
+                    normalized.contains(wanted) -> 1
+                    else -> 0
+                }
+                info to score
+            }
+            .filter { it.second > 0 }
+            .sortedByDescending { it.second }
+            .firstOrNull()
+            ?.first
+            ?: return Result("Não encontrei um aplicativo chamado $requestedName. Verifique se ele está instalado.", false)
 
         val launch = context.packageManager.getLaunchIntentForPackage(match.activityInfo.packageName)
             ?: return Result("Não consegui abrir $requestedName.", false)
