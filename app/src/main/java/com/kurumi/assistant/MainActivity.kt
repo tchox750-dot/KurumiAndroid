@@ -6,14 +6,30 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.provider.Settings
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
 import android.speech.tts.TextToSpeech
+import android.speech.tts.UtteranceProgressListener
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -55,15 +71,41 @@ import java.util.Locale
 class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
 
     private var speechRecognizer: SpeechRecognizer? = null
+    private var continuousListening = false
+    private var ttsSpeaking = false
+    private val listenHandler = Handler(Looper.getMainLooper())
+    private val restartListening = Runnable {
+        if (continuousListening && !ttsSpeaking) startListeningCycle()
+    }
     private var tts: TextToSpeech? = null
     private var ttsReady = false
+    private var utteranceCounter = 0
+    private var resumeListeningAfterContactsPermission = false
+    private var pendingWidgetPermission = false
     private var pendingContactCommand: String? = null
     private var session = CommandEngine.Session()
     private val uiState = mutableStateOf(KurumiUiState())
 
     private val wakeReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
-            if (intent?.action != WakeWordService.ACTION_WAKE_EVENT) return
+            when (intent?.action) {
+                WakeWordService.ACTION_STATUS -> {
+                    val listening = intent.getBooleanExtra(WakeWordService.EXTRA_LISTENING, false)
+                    val level = intent.getFloatExtra(WakeWordService.EXTRA_VOICE_LEVEL, 0f)
+                    uiState.value = uiState.value.copy(
+                        isWidgetListening = listening,
+                        voiceLevel = if (listening) level else if (uiState.value.isListening) uiState.value.voiceLevel else 0f,
+                    )
+                    return
+                }
+                KurumiBubbleService.ACTION_WIDGET_STATUS -> {
+                    val visible = intent.getBooleanExtra(KurumiBubbleService.EXTRA_WIDGET_VISIBLE, false)
+                    uiState.value = uiState.value.copy(isWidgetVisible = visible)
+                    return
+                }
+                WakeWordService.ACTION_WAKE_EVENT -> Unit
+                else -> return
+            }
             val phrase = intent.getStringExtra(WakeWordService.EXTRA_RECOGNIZED_PHRASE).orEmpty()
             val command = intent.getStringExtra(WakeWordService.EXTRA_COMMAND).orEmpty()
             val alreadyExecuted = intent.getBooleanExtra(WakeWordService.EXTRA_EXECUTED_BACKGROUND, false)
@@ -88,10 +130,17 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
                 },
                 stopListening = {
                     stopSingleListen()
-                    stopWakeService()
+                    if (uiState.value.isWidgetVisible) pauseWakeService() else stopWakeService()
                 },
+                enableWidget = { enableBubbleWidget() },
+                disableWidget = { disableBubbleWidget() },
                 setWakeMode = { enabled ->
-                    if (enabled) ensureMicPermission { startWakeService() } else stopWakeService()
+                    if (enabled) {
+                        stopSingleListen()
+                        ensureMicPermission { startWakeService() }
+                    } else {
+                        if (uiState.value.isWidgetVisible) pauseWakeService() else stopWakeService()
+                    }
                 },
                 executeCommand = { runCommand(it) },
                 confirmDial = { confirmDial() },
@@ -101,9 +150,24 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
         }
     }
 
+    override fun onResume() {
+        super.onResume()
+        if (pendingWidgetPermission) {
+            pendingWidgetPermission = false
+            if (Settings.canDrawOverlays(this)) {
+                ensureMicPermission { startBubbleWidgetNow() }
+            } else {
+                setStatus("A permissão para mostrar a bolinha não foi concedida.")
+            }
+        }
+    }
+
     override fun onStart() {
         super.onStart()
-        val filter = IntentFilter(WakeWordService.ACTION_WAKE_EVENT)
+        val filter = IntentFilter(WakeWordService.ACTION_WAKE_EVENT).apply {
+            addAction(WakeWordService.ACTION_STATUS)
+            addAction(KurumiBubbleService.ACTION_WIDGET_STATUS)
+        }
         if (Build.VERSION.SDK_INT >= 33) {
             registerReceiver(wakeReceiver, filter, RECEIVER_NOT_EXPORTED)
         } else {
@@ -113,6 +177,10 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
     }
 
     override fun onStop() {
+        if (continuousListening) {
+            stopSingleListen()
+            setStatus("Escuta contínua pausada porque a Kurumi saiu de primeiro plano.")
+        }
         try {
             unregisterReceiver(wakeReceiver)
         } catch (_: IllegalArgumentException) {
@@ -125,7 +193,45 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
         if (ttsReady) {
             val result = tts?.setLanguage(Locale("pt", "BR"))
             if (result == TextToSpeech.LANG_MISSING_DATA || result == TextToSpeech.LANG_NOT_SUPPORTED) {
+                ttsReady = false
                 setStatus("Voz em português indisponível.")
+            } else {
+                tts?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+                    override fun onStart(utteranceId: String?) {
+                        listenHandler.post {
+                            // Never let the microphone recognizer capture Kurumi's own TTS output.
+                            ttsSpeaking = true
+                            listenHandler.removeCallbacks(restartListening)
+                            destroySpeechRecognizer()
+                            uiState.value = uiState.value.copy(isSpeaking = true, voiceLevel = 0.35f)
+                            publishSpeechActivity(true)
+                            setStatus("Kurumi está respondendo…")
+                        }
+                    }
+
+                    override fun onDone(utteranceId: String?) {
+                        listenHandler.post {
+                            ttsSpeaking = false
+                            uiState.value = uiState.value.copy(isSpeaking = false, voiceLevel = 0f)
+                            publishSpeechActivity(false)
+                            if (continuousListening) scheduleListeningRestart(350L)
+                        }
+                    }
+
+                    @Deprecated("Deprecated by Android")
+                    override fun onError(utteranceId: String?) {
+                        listenHandler.post {
+                            ttsSpeaking = false
+                            uiState.value = uiState.value.copy(isSpeaking = false, voiceLevel = 0f)
+                            publishSpeechActivity(false)
+                            if (continuousListening) scheduleListeningRestart(1000L)
+                        }
+                    }
+
+                    override fun onError(utteranceId: String?, errorCode: Int) {
+                        onError(utteranceId)
+                    }
+                })
             }
         }
     }
@@ -151,6 +257,12 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
         } else if (requestCode == REQUEST_CONTACTS) {
             val command = pendingContactCommand
             pendingContactCommand = null
+            val shouldResume = resumeListeningAfterContactsPermission
+            resumeListeningAfterContactsPermission = false
+            if (shouldResume) {
+                continuousListening = true
+                uiState.value = uiState.value.copy(isListening = true)
+            }
             if (grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED && command != null) {
                 runCommand(command)
             } else {
@@ -169,45 +281,167 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
         }
     }
 
+    private fun pauseWakeService() {
+        try {
+            startService(
+                Intent(this, WakeWordService::class.java)
+                    .setAction(WakeWordService.ACTION_PAUSE_LISTENING),
+            )
+            setStatus("Escuta pausada. A bolinha continua disponível.")
+        } catch (_: Exception) {
+            setStatus("Não consegui pausar a escuta.")
+        }
+    }
+
     private fun stopWakeService() {
-        stopService(Intent(this, WakeWordService::class.java))
+        try {
+            startService(
+                Intent(this, WakeWordService::class.java)
+                    .setAction(WakeWordService.ACTION_STOP),
+            )
+        } catch (_: Exception) {
+            stopService(Intent(this, WakeWordService::class.java))
+        }
         setStatus("Escuta em segundo plano desativada.")
     }
 
+    private fun enableBubbleWidget() {
+        if (!Settings.canDrawOverlays(this)) {
+            pendingWidgetPermission = true
+            setStatus("Autorize a janela flutuante para colocar a Kurumi sobre os aplicativos.")
+            try {
+                startActivity(
+                    Intent(
+                        Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                        Uri.parse("package:$packageName"),
+                    ),
+                )
+            } catch (_: Exception) {
+                pendingWidgetPermission = false
+                setStatus("Não consegui abrir a tela de permissão da janela flutuante.")
+            }
+            return
+        }
+        ensureMicPermission { startBubbleWidgetNow() }
+    }
+
+    private fun startBubbleWidgetNow() {
+        try {
+            ContextCompat.startForegroundService(
+                this,
+                Intent(this, WakeWordService::class.java)
+                    .setAction(WakeWordService.ACTION_WIDGET_IDLE),
+            )
+            startService(Intent(this, KurumiBubbleService::class.java))
+            uiState.value = uiState.value.copy(isWidgetVisible = true)
+            setStatus("Mini widget da Kurumi ativado. Toque na bolinha para começar a ouvir.")
+        } catch (_: Exception) {
+            uiState.value = uiState.value.copy(isWidgetVisible = false)
+            setStatus("Não consegui ativar o mini widget. Confira as permissões e tente novamente.")
+        }
+    }
+
+    private fun disableBubbleWidget() {
+        stopService(Intent(this, KurumiBubbleService::class.java))
+        stopWakeService()
+        uiState.value = uiState.value.copy(isWidgetVisible = false)
+    }
+
+    /**
+     * Keeps the microphone session active while the screen is in the foreground.
+     * SpeechRecognizer handles one utterance at a time, so each result is followed
+     * by a short pause and a fresh recognition session.
+     */
     private fun startSingleListen() {
         if (!SpeechRecognizer.isRecognitionAvailable(this)) {
-            setStatus("Reconhecimento de voz indisponível.")
+            setStatus("Reconhecimento de voz indisponível neste aparelho.")
             return
         }
         stopSingleListen()
-        speechRecognizer = SpeechRecognizer.createSpeechRecognizer(this)
-        speechRecognizer?.setRecognitionListener(object : RecognitionListener {
-            override fun onReadyForSpeech(params: Bundle?) = setStatus("Estou ouvindo…")
+        continuousListening = true
+        uiState.value = uiState.value.copy(isListening = true)
+        setStatus("Escuta contínua ativada. Pode falar; vou continuar ouvindo após cada comando.")
+        startListeningCycle()
+    }
+
+    private fun startListeningCycle() {
+        if (!continuousListening || ttsSpeaking) return
+        destroySpeechRecognizer()
+
+        val current = try {
+            SpeechRecognizer.createSpeechRecognizer(this)
+        } catch (_: Exception) {
+            setStatus("Não consegui iniciar o reconhecimento. Vou tentar novamente.")
+            scheduleListeningRestart(1400L)
+            return
+        }
+        speechRecognizer = current
+        current.setRecognitionListener(object : RecognitionListener {
+            override fun onReadyForSpeech(params: Bundle?) {
+                uiState.value = uiState.value.copy(voiceLevel = 0f)
+                setStatus("Estou ouvindo. Pode falar.")
+            }
             override fun onBeginningOfSpeech() = setStatus("Ouvindo sua voz…")
-            override fun onRmsChanged(rmsdB: Float) {}
+            override fun onRmsChanged(rmsdB: Float) {
+                val level = ((rmsdB + 2f) / 12f).coerceIn(0f, 1f)
+                uiState.value = uiState.value.copy(voiceLevel = level)
+            }
             override fun onBufferReceived(buffer: ByteArray?) {}
-            override fun onEndOfSpeech() = setStatus("Processando…")
-            override fun onError(error: Int) = setStatus("Não consegui entender. Tente novamente.")
+            override fun onEndOfSpeech() {
+                uiState.value = uiState.value.copy(voiceLevel = 0f)
+                setStatus("Processando sua fala…")
+            }
+            override fun onError(error: Int) {
+                val message = when (error) {
+                    SpeechRecognizer.ERROR_NO_MATCH,
+                    SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> "Não captei a fala."
+                    SpeechRecognizer.ERROR_RECOGNIZER_BUSY -> "O reconhecimento de voz ficou ocupado."
+                    SpeechRecognizer.ERROR_NETWORK,
+                    SpeechRecognizer.ERROR_NETWORK_TIMEOUT -> "O serviço de reconhecimento está sem conexão."
+                    SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> "A permissão do microfone foi perdida."
+                    else -> "O reconhecimento falhou (código $error)."
+                }
+                setStatus("$message Tentando ouvir novamente…")
+                scheduleListeningRestart(if (error == SpeechRecognizer.ERROR_NO_MATCH ||
+                    error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT) 650L else 1400L)
+            }
             override fun onResults(results: Bundle?) {
-                val spoken = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull().orEmpty()
-                if (spoken.isNotBlank()) runCommand(spoken) else setStatus("Nenhuma fala reconhecida.")
+                val spoken = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
+                    ?.firstOrNull().orEmpty()
+                if (spoken.isNotBlank()) {
+                    runCommand(spoken)
+                } else {
+                    setStatus("Não captei a fala. Continuarei ouvindo.")
+                    scheduleListeningRestart(700L)
+                }
             }
             override fun onPartialResults(partialResults: Bundle?) {}
             override fun onEvent(eventType: Int, params: Bundle?) {}
         })
+
         val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
             putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
             putExtra(RecognizerIntent.EXTRA_LANGUAGE, "pt-BR")
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, "pt-BR")
             putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 3)
+            putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, false)
+            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 1100)
         }
         try {
-            speechRecognizer?.startListening(intent)
+            current.startListening(intent)
         } catch (_: Exception) {
-            setStatus("Falha ao iniciar o microfone.")
+            setStatus("Falha ao iniciar o microfone. Tentando novamente…")
+            scheduleListeningRestart(1400L)
         }
     }
 
-    private fun stopSingleListen() {
+    private fun scheduleListeningRestart(delayMillis: Long) {
+        if (!continuousListening || ttsSpeaking) return
+        listenHandler.removeCallbacks(restartListening)
+        listenHandler.postDelayed(restartListening, delayMillis)
+    }
+
+    private fun destroySpeechRecognizer() {
         try {
             speechRecognizer?.cancel()
             speechRecognizer?.destroy()
@@ -216,14 +450,40 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
         speechRecognizer = null
     }
 
+    private fun stopSingleListen() {
+        continuousListening = false
+        listenHandler.removeCallbacksAndMessages(null)
+        destroySpeechRecognizer()
+        uiState.value = uiState.value.copy(isListening = false, voiceLevel = 0f)
+    }
+
+    private fun publishSpeechActivity(speaking: Boolean) {
+        sendBroadcast(
+            Intent(KurumiBubbleService.ACTION_SPEECH_STATE)
+                .setPackage(packageName)
+                .putExtra(KurumiBubbleService.EXTRA_SPEAKING, speaking),
+        )
+    }
+
     private fun say(text: String) {
-        if (ttsReady) tts?.speak(text, TextToSpeech.QUEUE_FLUSH, null, "kurumi_reply")
+        if (ttsReady) {
+            val utteranceId = "kurumi_reply_${++utteranceCounter}"
+            val result = tts?.speak(text, TextToSpeech.QUEUE_FLUSH, null, utteranceId)
+            if ((result == null || result == TextToSpeech.ERROR) && continuousListening) {
+                scheduleListeningRestart(1000L)
+            }
+        } else if (continuousListening) {
+            // Do not leave continuous recognition paused if Android TTS is unavailable.
+            scheduleListeningRestart(1000L)
+        }
     }
 
     private fun runCommand(raw: String) {
         val result = CommandEngine(this).execute(raw, allowActivityLaunch = true, session = session)
         if (result.requiresContactsPermission) {
             pendingContactCommand = raw
+            resumeListeningAfterContactsPermission = continuousListening
+            stopSingleListen()
             uiState.value = uiState.value.copy(heard = raw, status = "Aguardando autorização para acessar contatos…")
             requestPermissions(arrayOf(Manifest.permission.READ_CONTACTS), REQUEST_CONTACTS)
             return
@@ -255,7 +515,7 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
         uiState.value = uiState.value.copy(
             heard = heard ?: uiState.value.heard,
             response = result.message,
-            status = "Pronta para receber comandos.",
+            status = if (continuousListening) "Comando processado. Continuo ouvindo." else "Pronta para receber comandos.",
             choices = result.choices,
             pendingDial = result.pendingDial,
         )
@@ -291,6 +551,11 @@ private data class KurumiUiState(
     val status: String = "Pronta para receber comandos.",
     val heard: String = "—",
     val response: String = "Olá! Sou Kurumi. Como posso ajudar?",
+    val isListening: Boolean = false,
+    val isWidgetListening: Boolean = false,
+    val isWidgetVisible: Boolean = false,
+    val isSpeaking: Boolean = false,
+    val voiceLevel: Float = 0f,
     val choices: List<PhoneController.Contact> = emptyList(),
     val pendingDial: PhoneController.Contact? = null,
 )
@@ -301,6 +566,8 @@ private fun KurumiScreen(
     startListening: () -> Unit,
     stopListening: () -> Unit,
     setWakeMode: (Boolean) -> Unit,
+    enableWidget: () -> Unit,
+    disableWidget: () -> Unit,
     executeCommand: (String) -> Unit,
     confirmDial: () -> Unit,
     cancelDial: () -> Unit,
@@ -309,145 +576,672 @@ private fun KurumiScreen(
     var wakeEnabled by remember { mutableStateOf(false) }
     var command by remember { mutableStateOf("") }
     val scroll = rememberScrollState()
+    val voiceActive = state.isListening || state.isWidgetListening
+    val voiceStatusActive = voiceActive || state.isSpeaking
+
+    val background = Color(0xFF090811)
+    val panel = Color(0xFF171323)
+    val muted = Color(0xFFAAA2BD)
+    val lavender = Color(0xFFC3A3FF)
+    val cyan = Color(0xFF78DCEB)
+    val rose = Color(0xFFFF789B)
 
     MaterialTheme(
         colorScheme = darkColorScheme(
-            primary = androidx.compose.ui.graphics.Color(0xFF9B8CFF),
-            secondary = androidx.compose.ui.graphics.Color(0xFF55D6E8),
-            background = androidx.compose.ui.graphics.Color(0xFF10111A),
-            surface = androidx.compose.ui.graphics.Color(0xFF191B28),
+            primary = lavender,
+            secondary = cyan,
+            background = background,
+            surface = panel,
+            onBackground = Color(0xFFF5F0FF),
+            onSurface = Color(0xFFF5F0FF),
         ),
     ) {
-        Scaffold(containerColor = MaterialTheme.colorScheme.background) { padding ->
-            Column(
+        Scaffold(containerColor = background) { padding ->
+            Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .padding(padding)
-                    .verticalScroll(scroll)
-                    .padding(22.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
+                    .background(
+                        Brush.verticalGradient(
+                            listOf(
+                                Color(0xFF151027),
+                                Color(0xFF0C0B16),
+                                Color(0xFF090811),
+                            ),
+                        ),
+                    ),
             ) {
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    Column(Modifier.weight(1f)) {
-                        Text("KURUMI", style = MaterialTheme.typography.headlineMedium, color = MaterialTheme.colorScheme.primary)
-                        Text("ASSISTENTE ANDROID", color = MaterialTheme.colorScheme.secondary)
-                    }
-                    Text("0.4.0")
-                }
-
-                Spacer(Modifier.height(28.dp))
-                Surface(shape = CircleShape, color = MaterialTheme.colorScheme.surface, modifier = Modifier.size(148.dp)) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Icon(Icons.Default.Mic, contentDescription = "Microfone", tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(68.dp))
-                    }
-                }
-                Spacer(Modifier.height(16.dp))
-                Text(state.status)
-                Spacer(Modifier.height(18.dp))
-
-                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Button(onClick = {
-                        wakeEnabled = false
-                        setWakeMode(false)
-                        startListening()
-                    }) {
-                        Icon(Icons.Default.Mic, contentDescription = null)
-                        Spacer(Modifier.width(6.dp))
-                        Text("Falar")
-                    }
-                    OutlinedButton(onClick = {
-                        wakeEnabled = !wakeEnabled
-                        setWakeMode(wakeEnabled)
-                    }) {
-                        Icon(if (wakeEnabled) Icons.Default.MicOff else Icons.Default.Mic, contentDescription = null)
-                        Spacer(Modifier.width(6.dp))
-                        Text(if (wakeEnabled) "Desativar voz" else "Ativar Kurumi")
-                    }
-                }
-
-                Spacer(Modifier.height(18.dp))
-                OutlinedTextField(
-                    value = command,
-                    onValueChange = { command = it },
-                    modifier = Modifier.fillMaxWidth(),
-                    label = { Text("Digite um comando") },
-                    singleLine = true,
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .size(280.dp)
+                        .background(
+                            Brush.radialGradient(
+                                listOf(Color(0x334D347A), Color.Transparent),
+                            ),
+                            CircleShape,
+                        ),
                 )
-                Button(
-                    onClick = {
-                        val current = command.trim()
-                        if (current.isNotEmpty()) {
-                            executeCommand(current)
-                            command = ""
-                        }
-                    },
-                    modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
-                    enabled = command.isNotBlank(),
-                ) { Text("Executar comando") }
 
-                Spacer(Modifier.height(16.dp))
-                Card(Modifier.fillMaxWidth()) {
-                    Column(Modifier.padding(14.dp)) {
-                        Text("VOCÊ DISSE")
-                        Text(state.heard)
-                        Spacer(Modifier.height(10.dp))
-                        Text("KURUMI")
-                        Text(state.response)
-                    }
-                }
-
-                if (state.choices.isNotEmpty()) {
-                    Spacer(Modifier.height(12.dp))
-                    Text("Escolha um contato. Eu não ligo por conta própria.", style = MaterialTheme.typography.bodySmall)
-                    state.choices.forEachIndexed { index, contact ->
-                        OutlinedButton(
-                            onClick = { pickChoice(index) },
-                            modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
-                        ) {
-                            Column(Modifier.fillMaxWidth()) {
-                                Text("${index + 1}. ${contact.name}")
-                                Text("${contact.label.ifBlank { "Telefone" }} · ${contact.number}")
-                            }
-                        }
-                    }
-                }
-
-                state.pendingDial?.let { contact ->
-                    Spacer(Modifier.height(12.dp))
-                    Card(Modifier.fillMaxWidth()) {
-                        Column(Modifier.padding(14.dp)) {
-                            Text("Confirmar discador")
-                            Text("${contact.name} · ${contact.label.ifBlank { "Telefone" }}")
-                            Text(contact.number)
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(padding)
+                        .verticalScroll(scroll)
+                        .padding(horizontal = 18.dp, vertical = 14.dp),
+                    verticalArrangement = Arrangement.spacedBy(14.dp),
+                ) {
+                    // Compact system header.
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                             Text(
-                                "O número só vai preenchido. A chamada começa se você tocar em ligar no app Telefone.",
-                                style = MaterialTheme.typography.bodySmall,
+                                "KURUMI // AUTOMATA",
+                                color = lavender,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold,
+                                letterSpacing = 2.sp,
                             )
-                            Spacer(Modifier.height(10.dp))
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Button(onClick = confirmDial) { Text("Abrir discador") }
-                                OutlinedButton(onClick = cancelDial) { Text("Cancelar") }
+                            Text(
+                                "PERSONAL ASSISTANT SYSTEM",
+                                color = muted,
+                                fontSize = 9.sp,
+                                letterSpacing = 1.5.sp,
+                            )
+                        }
+                        Surface(
+                            color = Color(0xFF211B32),
+                            shape = RoundedCornerShape(50),
+                            border = BorderStroke(1.dp, Color(0xFF554371)),
+                        ) {
+                            Text(
+                                "v0.4.0",
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                                color = lavender,
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                        }
+                    }
+
+                    // Main presence panel with the animated avatar.
+                    Surface(
+                        modifier = Modifier.fillMaxWidth(),
+                        color = Color(0xCC181426),
+                        shape = RoundedCornerShape(26.dp),
+                        border = BorderStroke(1.dp, Color(0x665D477D)),
+                    ) {
+                        Box {
+                            Box(
+                                modifier = Modifier
+                                    .align(Alignment.TopEnd)
+                                    .size(160.dp)
+                                    .background(
+                                        Brush.radialGradient(
+                                            listOf(Color(0x334E2E79), Color.Transparent),
+                                        ),
+                                        CircleShape,
+                                    ),
+                            )
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(16.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                Column(
+                                    modifier = Modifier.weight(1f),
+                                    verticalArrangement = Arrangement.spacedBy(7.dp),
+                                ) {
+                                    HudStatusPill(
+                                        text = when {
+                                            state.isSpeaking -> "KURUMI VOICE OUTPUT"
+                                            voiceActive -> "VOICE LINK ACTIVE"
+                                            else -> "SYSTEM STANDBY"
+                                        },
+                                        color = if (state.isSpeaking) rose else if (voiceActive) cyan else lavender,
+                                    )
+                                    Text(
+                                        "Olá, querido.",
+                                        color = Color(0xFFB7ADC9),
+                                        fontSize = 12.sp,
+                                    )
+                                    Text(
+                                        "Kurumi",
+                                        color = Color.White,
+                                        fontSize = 29.sp,
+                                        fontWeight = FontWeight.Bold,
+                                    )
+                                    Text(
+                                        "Estou aqui. O que deseja?",
+                                        color = muted,
+                                        fontSize = 11.sp,
+                                        lineHeight = 16.sp,
+                                    )
+                                    Spacer(Modifier.height(2.dp))
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(7.dp)
+                                                .background(
+                                                    if (voiceActive) cyan else Color(0xFF7A708C),
+                                                    CircleShape,
+                                                ),
+                                        )
+                                        Text(
+                                            state.status,
+                                            color = if (voiceActive) cyan else muted,
+                                            fontSize = 10.sp,
+                                            lineHeight = 14.sp,
+                                            maxLines = 2,
+                                        )
+                                    }
+                                }
+                                AndroidView(
+                                    factory = { context -> KurumiAvatarView(context) },
+                                    modifier = Modifier.size(126.dp),
+                                    update = { avatar ->
+                                        avatar.setVoiceState(
+                                            listening = voiceActive,
+                                            speaking = state.isSpeaking,
+                                            level = state.voiceLevel,
+                                        )
+                                    },
+                                )
                             }
                         }
                     }
-                }
 
-                Spacer(Modifier.height(12.dp))
-                Text(
-                    "Teste: ligar para mãe · encontrar João · qual o telefone da Maria · opção 2 · sim",
-                    style = MaterialTheme.typography.bodySmall,
-                )
-                Spacer(Modifier.height(8.dp))
-                Text(
-                    "Em segundo plano a Kurumi não lê contatos nem abre o discador.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.secondary,
-                )
-                Spacer(Modifier.height(4.dp))
-                OutlinedButton(onClick = stopListening, modifier = Modifier.fillMaxWidth()) {
-                    Text("Parar escuta")
+                    HudAudioVisualizer(
+                        active = voiceStatusActive,
+                        speaking = state.isSpeaking,
+                        level = state.voiceLevel,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+
+                    // At-a-glance state cards.
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        HudMetricCard(
+                            title = "MICROFONE",
+                            value = when {
+                                state.isSpeaking -> "RESPONDENDO"
+                                voiceActive -> "OUVINDO"
+                                else -> "EM ESPERA"
+                            },
+                            detail = if (state.isWidgetListening) "Widget ativo" else if (state.isListening) "Tela principal" else "Toque para iniciar",
+                            accent = if (state.isSpeaking) rose else if (voiceActive) cyan else lavender,
+                            modifier = Modifier.weight(1f),
+                        )
+                        HudMetricCard(
+                            title = "MINI WIDGET",
+                            value = if (state.isWidgetVisible) "CONECTADO" else "DESLIGADO",
+                            detail = if (state.isWidgetVisible) "Flutuando sobre apps" else "Disponível na tela",
+                            accent = if (state.isWidgetVisible) rose else muted,
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+
+                    HudSectionTitle("CONTROLE DE VOZ", "Fale com a Kurumi")
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Button(
+                            onClick = {
+                                if (state.isListening) {
+                                    wakeEnabled = false
+                                    stopListening()
+                                } else {
+                                    wakeEnabled = false
+                                    setWakeMode(false)
+                                    startListening()
+                                }
+                            },
+                            modifier = Modifier.weight(1f).height(54.dp),
+                            shape = RoundedCornerShape(16.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = if (state.isListening) Color(0xFF573047) else Color(0xFF60448E),
+                                contentColor = Color.White,
+                            ),
+                        ) {
+                            Icon(
+                                if (state.isListening) Icons.Default.MicOff else Icons.Default.Mic,
+                                contentDescription = null,
+                            )
+                            Spacer(Modifier.width(7.dp))
+                            Text(
+                                if (state.isListening) "Parar escuta" else "Começar a ouvir",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                wakeEnabled = !wakeEnabled
+                                setWakeMode(wakeEnabled)
+                            },
+                            modifier = Modifier.weight(1f).height(54.dp),
+                            shape = RoundedCornerShape(16.dp),
+                            border = BorderStroke(1.dp, Color(0xFF65517F)),
+                        ) {
+                            Icon(
+                                if (wakeEnabled) Icons.Default.MicOff else Icons.Default.Mic,
+                                contentDescription = null,
+                                tint = cyan,
+                            )
+                            Spacer(Modifier.width(7.dp))
+                            Text(
+                                if (wakeEnabled) "Desativar chamada" else "Ativação por voz",
+                                color = Color(0xFFE8E0F5),
+                                fontSize = 11.sp,
+                            )
+                        }
+                    }
+
+                    // Floating widget launcher.
+                    Surface(
+                        modifier = Modifier.fillMaxWidth(),
+                        color = Color(0xFF171323),
+                        shape = RoundedCornerShape(18.dp),
+                        border = BorderStroke(1.dp, Color(0x554E4166)),
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(14.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            Surface(
+                                color = Color(0xFF2A203E),
+                                shape = RoundedCornerShape(13.dp),
+                            ) {
+                                Text(
+                                    "K",
+                                    modifier = Modifier.padding(horizontal = 15.dp, vertical = 11.dp),
+                                    color = lavender,
+                                    fontSize = 20.sp,
+                                    fontWeight = FontWeight.Bold,
+                                )
+                            }
+                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                Text("Presença flutuante", color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                                Text(
+                                    if (state.isWidgetVisible) {
+                                        if (state.isWidgetListening) "Kurumi está ouvindo por cima dos aplicativos."
+                                        else "Bolinha ativa · escuta pausada."
+                                    } else "Acesse a Kurumi sem sair do aplicativo atual.",
+                                    color = muted,
+                                    fontSize = 10.sp,
+                                    lineHeight = 14.sp,
+                                )
+                            }
+                            OutlinedButton(
+                                onClick = { if (state.isWidgetVisible) disableWidget() else enableWidget() },
+                                shape = RoundedCornerShape(13.dp),
+                                border = BorderStroke(1.dp, if (state.isWidgetVisible) rose else lavender),
+                            ) {
+                                Text(
+                                    if (state.isWidgetVisible) "Desligar" else "Ativar",
+                                    color = if (state.isWidgetVisible) rose else lavender,
+                                    fontSize = 11.sp,
+                                )
+                            }
+                        }
+                    }
+
+                    HudSectionTitle("CONSOLE", "Enviar um comando")
+                    Surface(
+                        modifier = Modifier.fillMaxWidth(),
+                        color = panel,
+                        shape = RoundedCornerShape(20.dp),
+                        border = BorderStroke(1.dp, Color(0x554E4166)),
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(9.dp),
+                        ) {
+                            Text(
+                                "ENTRADA MANUAL",
+                                color = muted,
+                                fontSize = 9.sp,
+                                fontWeight = FontWeight.Bold,
+                                letterSpacing = 1.5.sp,
+                            )
+                            OutlinedTextField(
+                                value = command,
+                                onValueChange = { command = it },
+                                modifier = Modifier.fillMaxWidth(),
+                                label = { Text("Ex.: abrir WhatsApp") },
+                                singleLine = true,
+                                shape = RoundedCornerShape(14.dp),
+                            )
+                            Button(
+                                onClick = {
+                                    val current = command.trim()
+                                    if (current.isNotEmpty()) {
+                                        executeCommand(current)
+                                        command = ""
+                                    }
+                                },
+                                modifier = Modifier.fillMaxWidth().height(48.dp),
+                                enabled = command.isNotBlank(),
+                                shape = RoundedCornerShape(14.dp),
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = Color(0xFF3B3158),
+                                    contentColor = Color.White,
+                                ),
+                            ) {
+                                Text("Executar comando", fontWeight = FontWeight.SemiBold, fontSize = 12.sp)
+                            }
+                        }
+                    }
+
+                    HudSectionTitle("REGISTRO", "Última interação")
+                    Surface(
+                        modifier = Modifier.fillMaxWidth(),
+                        color = Color(0xCC171323),
+                        shape = RoundedCornerShape(20.dp),
+                        border = BorderStroke(1.dp, Color(0x554E4166)),
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(15.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Text(
+                                "VOCÊ DISSE",
+                                color = cyan,
+                                fontSize = 9.sp,
+                                fontWeight = FontWeight.Bold,
+                                letterSpacing = 1.4.sp,
+                            )
+                            Text(
+                                state.heard,
+                                color = Color(0xFFF0EAF8),
+                                fontSize = 13.sp,
+                                lineHeight = 18.sp,
+                            )
+                            Surface(
+                                modifier = Modifier.fillMaxWidth().height(1.dp),
+                                color = Color(0xFF40344F),
+                            ) {}
+                            Text(
+                                "KURUMI",
+                                color = lavender,
+                                fontSize = 9.sp,
+                                fontWeight = FontWeight.Bold,
+                                letterSpacing = 1.4.sp,
+                            )
+                            Text(
+                                state.response,
+                                color = Color(0xFFD2CADF),
+                                fontSize = 13.sp,
+                                lineHeight = 19.sp,
+                            )
+                        }
+                    }
+
+                    if (state.choices.isNotEmpty()) {
+                        HudSectionTitle("AGENDA", "Escolha um contato")
+                        Text(
+                            "Encontrei mais de uma opção. Escolha com cuidado.",
+                            color = muted,
+                            fontSize = 11.sp,
+                        )
+                        state.choices.forEachIndexed { index, contact ->
+                            OutlinedButton(
+                                onClick = { pickChoice(index) },
+                                modifier = Modifier.fillMaxWidth(),
+                                shape = RoundedCornerShape(14.dp),
+                                border = BorderStroke(1.dp, Color(0xFF55456F)),
+                            ) {
+                                Column(Modifier.fillMaxWidth()) {
+                                    Text(
+                                        "${index + 1}. ${contact.name}",
+                                        color = Color.White,
+                                        fontWeight = FontWeight.SemiBold,
+                                    )
+                                    Text(
+                                        "${contact.label.ifBlank { "Telefone" }} · ${contact.number}",
+                                        color = muted,
+                                        fontSize = 11.sp,
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    state.pendingDial?.let { contact ->
+                        Surface(
+                            modifier = Modifier.fillMaxWidth(),
+                            color = Color(0xFF241725),
+                            shape = RoundedCornerShape(20.dp),
+                            border = BorderStroke(1.dp, Color(0xFF90516C)),
+                        ) {
+                            Column(Modifier.padding(15.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                HudSectionTitle("CONFIRMAÇÃO", "Abrir discador?")
+                                Text(
+                                    "${contact.name} · ${contact.label.ifBlank { "Telefone" }}",
+                                    color = Color.White,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                                Text(contact.number, color = rose, fontSize = 14.sp)
+                                Text(
+                                    "A ligação só começa se você tocar em ligar no aplicativo Telefone.",
+                                    color = muted,
+                                    fontSize = 10.sp,
+                                    lineHeight = 15.sp,
+                                )
+                                Row(horizontalArrangement = Arrangement.spacedBy(9.dp)) {
+                                    Button(
+                                        onClick = confirmDial,
+                                        modifier = Modifier.weight(1f),
+                                        shape = RoundedCornerShape(12.dp),
+                                    ) { Text("Abrir discador", fontSize = 11.sp) }
+                                    OutlinedButton(
+                                        onClick = cancelDial,
+                                        modifier = Modifier.weight(1f),
+                                        shape = RoundedCornerShape(12.dp),
+                                    ) { Text("Cancelar", fontSize = 11.sp) }
+                                }
+                            }
+                        }
+                    }
+
+                    Text(
+                        "KURUMI CORE  ·  VOICE INTERFACE  ·  ANDROID",
+                        modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
+                        color = Color(0xFF6F687D),
+                        fontSize = 9.sp,
+                        textAlign = TextAlign.Center,
+                        letterSpacing = 1.2.sp,
+                    )
+
+                    OutlinedButton(
+                        onClick = {
+                            wakeEnabled = false
+                            stopListening()
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(14.dp),
+                        border = BorderStroke(1.dp, Color(0xFF573D50)),
+                    ) {
+                        Text("Desativar toda a escuta", color = rose, fontSize = 11.sp)
+                    }
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun HudAudioVisualizer(
+    active: Boolean,
+    speaking: Boolean,
+    level: Float,
+    modifier: Modifier = Modifier,
+) {
+    val animatedLevel by androidx.compose.animation.core.animateFloatAsState(
+        targetValue = level.coerceIn(0f, 1f),
+        animationSpec = androidx.compose.animation.core.tween(durationMillis = 90),
+        label = "kurumi-audio-level",
+    )
+    val waveTransition = androidx.compose.animation.core.rememberInfiniteTransition(label = "kurumi-wave-motion")
+    val wavePhase by waveTransition.animateFloat(
+        initialValue = 0f,
+        targetValue = (2f * kotlin.math.PI).toFloat(),
+        animationSpec = androidx.compose.animation.core.infiniteRepeatable(
+            animation = androidx.compose.animation.core.tween(durationMillis = 1100),
+            repeatMode = androidx.compose.animation.core.RepeatMode.Restart,
+        ),
+        label = "kurumi-wave-phase",
+    )
+    val accent = if (speaking) Color(0xFFFF789B) else Color(0xFF78DCEB)
+    Surface(
+        modifier = modifier,
+        color = Color(0xFF171323),
+        shape = RoundedCornerShape(16.dp),
+        border = BorderStroke(1.dp, accent.copy(alpha = if (active) 0.42f else 0.18f)),
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = 13.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(7.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    "VOICE WAVEFORM",
+                    color = Color(0xFFAAA2BD),
+                    fontSize = 8.sp,
+                    fontWeight = FontWeight.Bold,
+                    letterSpacing = 1.4.sp,
+                )
+                Text(
+                    when {
+                        speaking -> "SAÍDA DE ÁUDIO"
+                        active -> "CAPTANDO ÁUDIO"
+                        else -> "SEM ATIVIDADE"
+                    },
+                    color = if (active) accent else Color(0xFF777083),
+                    fontSize = 8.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    letterSpacing = 0.7.sp,
+                )
+            }
+            androidx.compose.foundation.Canvas(
+                modifier = Modifier.fillMaxWidth().height(34.dp),
+            ) {
+                val count =  thirtyOne
+                val gap = 3.dp.toPx()
+                val barWidth = (size.width - gap * (count - 1)) / count
+                val center = (count - 1) / 2f
+                repeat(count) { index ->
+                    val indexFloat = index.toFloat()
+                    val spread = 1f - kotlin.math.abs(indexFloat - center) / (center + 1f)
+                    val phase = indexFloat * 0.67f + animatedLevel * 2.4f + wavePhase * 2.1f
+                    val wave = 0.25f + 0.75f * kotlin.math.abs(kotlin.math.sin(phase.toDouble()).toFloat())
+                    val base = if (active) 0.12f else 0.055f
+                    val amplitude = if (active) 0.20f + animatedLevel * 0.78f else 0.13f
+                    val barHeight = size.height * (base + amplitude * wave * (0.35f + spread * 0.65f))
+                    val left = indexFloat * (barWidth + gap)
+                    drawRoundRect(
+                        color = accent.copy(alpha = if (active) 0.48f + animatedLevel * 0.48f else 0.22f),
+                        topLeft = androidx.compose.ui.geometry.Offset(left, (size.height - barHeight) / 2f),
+                        size = androidx.compose.ui.geometry.Size(barWidth, barHeight),
+                        cornerRadius = androidx.compose.ui.geometry.CornerRadius(barWidth / 2f),
+                    )
+                }
+            }
+        }
+    }
+}
+
+private const val thirtyOne = 31
+
+@Composable
+private fun HudStatusPill(text: String, color: Color) {
+    Surface(
+        color = color.copy(alpha = 0.10f),
+        shape = RoundedCornerShape(50),
+        border = BorderStroke(1.dp, color.copy(alpha = 0.45f)),
+    ) {
+        Text(
+            text,
+            modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
+            color = color,
+            fontSize = 8.sp,
+            fontWeight = FontWeight.Bold,
+            letterSpacing = 1.sp,
+        )
+    }
+}
+
+@Composable
+private fun HudMetricCard(
+    title: String,
+    value: String,
+    detail: String,
+    accent: Color,
+    modifier: Modifier = Modifier,
+) {
+    Surface(
+        modifier = modifier,
+        color = Color(0xFF171323),
+        shape = RoundedCornerShape(17.dp),
+        border = BorderStroke(1.dp, accent.copy(alpha = 0.30f)),
+    ) {
+        Column(
+            modifier = Modifier.padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(5.dp),
+        ) {
+            Text(
+                title,
+                color = Color(0xFF9D94AE),
+                fontSize = 8.sp,
+                fontWeight = FontWeight.Bold,
+                letterSpacing = 1.2.sp,
+            )
+            Text(
+                value,
+                color = accent,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.Bold,
+            )
+            Text(
+                detail,
+                color = Color(0xFFB0A8BF),
+                fontSize = 9.sp,
+                lineHeight = 12.sp,
+            )
+        }
+    }
+}
+
+@Composable
+private fun HudSectionTitle(eyebrow: String, title: String) {
+    Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+        Text(
+            eyebrow,
+            color = Color(0xFF9D87C0),
+            fontSize = 8.sp,
+            fontWeight = FontWeight.Bold,
+            letterSpacing = 1.8.sp,
+        )
+        Text(
+            title,
+            color = Color(0xFFF0EAF8),
+            fontSize = 16.sp,
+            fontWeight = FontWeight.SemiBold,
+        )
     }
 }
