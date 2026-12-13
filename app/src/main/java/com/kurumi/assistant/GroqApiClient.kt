@@ -1,13 +1,16 @@
 package com.kurumi.assistant
 
-import android.graphics.Bitmap\nimport android.graphics.BitmapFactory\nimport android.util.Base64
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.util.Base64
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
-import java.io.ByteArrayOutputStream\nimport java.io.File
+import java.io.ByteArrayOutputStream
+import java.io.File
 import java.util.concurrent.TimeUnit
 
 object GroqApiClient {
