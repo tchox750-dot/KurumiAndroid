@@ -72,7 +72,7 @@ object GroqApiClient {
 
     private fun chatCompletion(apiKey: String, model: String, messages: JSONArray): String {
         val payload = JSONObject().put("model", model).put("messages", messages)
-            .put("temperature", 0.2).put("max_completion_tokens", 700)
+            .put("max_completion_tokens", 700)
         val request = Request.Builder().url("$BASE_URL/chat/completions")
             .header("Authorization", "Bearer $apiKey")
             .header("Content-Type", "application/json")
