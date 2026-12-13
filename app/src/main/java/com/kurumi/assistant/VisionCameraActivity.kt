@@ -11,8 +11,8 @@ import android.widget.TextView
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.ImageCapture
 import androidx.camera.core.ImageCaptureException
-import androidx.camera.core.Preview
-import androidx.camera.lifecycle.ProcessCameraProvider
+import androidx.camera.view.CameraController
+import androidx.camera.view.LifecycleCameraController
 import androidx.camera.view.PreviewView
 import androidx.core.content.ContextCompat
 import com.google.mlkit.vision.common.InputImage
@@ -24,15 +24,14 @@ import java.util.concurrent.Executors
 
 /**
  * Camera is bound only while this explicitly opened Activity is visible.
- * A still frame is analyzed on-device with ML Kit; no image is uploaded.
+ * A still frame is analyzed on-device first; upload happens only after explicit capture.
  */
 class VisionCameraActivity : Activity() {
     private lateinit var previewView: PreviewView
     private lateinit var status: TextView
     private lateinit var captureButton: Button
     private lateinit var cameraExecutor: ExecutorService
-    private var imageCapture: ImageCapture? = null
-    private var cameraProvider: ProcessCameraProvider? = null
+    private var cameraController: LifecycleCameraController? = null
     private var analyzing = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -83,74 +82,54 @@ class VisionCameraActivity : Activity() {
         controls.addView(closeButton, LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT,
         ))
-        val overlay = FrameLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT,
-            Gravity.BOTTOM,
-        )
-        root.addView(controls, overlay)
+        root.addView(controls, FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM,
+        ))
         setContentView(root)
     }
 
     private fun startCamera() {
         status.text = "Preparando câmera…"
-        val providerFuture = ProcessCameraProvider.getInstance(this)
-        providerFuture.addListener({
-            val provider = providerFuture.get()
-            cameraProvider = provider
-            val preview = Preview.Builder().build().also {
-                it.setSurfaceProvider(previewView.surfaceProvider)
+        try {
+            val controller = LifecycleCameraController(this).apply {
+                cameraSelector = CameraSelector.DEFAULT_BACK_CAMERA
+                setEnabledUseCases(CameraController.IMAGE_CAPTURE)
             }
-            val captureUseCase = ImageCapture.Builder()
-                .setCaptureMode(ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY)
-                .build()
-            imageCapture = captureUseCase
-            try {
-                provider.unbindAll()
-                provider.bindToLifecycle(
-                    this,
-                    CameraSelector.DEFAULT_BACK_CAMERA,
-                    preview,
-                    captureUseCase,
-                )
-                status.text = "Estou observando. Toque para analisar uma imagem."
-            } catch (error: Exception) {
-                status.text = "Não consegui iniciar a câmera: ${error.localizedMessage ?: "erro"}"
-            }
-        }, ContextCompat.getMainExecutor(this))
+            cameraController = controller
+            previewView.controller = controller
+            status.text = "Estou observando. Toque para analisar uma imagem."
+        } catch (error: Exception) {
+            status.text = "Não consegui iniciar a câmera: ${error.localizedMessage ?: "erro"}"
+        }
     }
 
     private fun captureAndAnalyze() {
-        val capture = imageCapture ?: return
+        val controller = cameraController ?: return
         if (analyzing) return
         analyzing = true
         captureButton.isEnabled = false
         status.text = "Capturando a cena…"
         val photo = File(cacheDir, "kurumi_vision_${System.currentTimeMillis()}.jpg")
         val options = ImageCapture.OutputFileOptions.Builder(photo).build()
-        capture.takePicture(
+        controller.takePicture(
             options,
             cameraExecutor,
             object : ImageCapture.OnImageSavedCallback {
                 override fun onImageSaved(output: ImageCapture.OutputFileResults) {
-                    runOnUiThread {
-                        status.text = "Analisando o que estou vendo…"
-                    }
+                    runOnUiThread { status.text = "Analisando o que estou vendo…" }
                     try {
                         val bitmap = android.graphics.BitmapFactory.decodeFile(photo.absolutePath)
                         if (bitmap == null) {
-                            finishAnalysis("Não consegui ler a imagem capturada.")
                             photo.delete()
+                            finishAnalysis("Não consegui ler a imagem capturada.")
                             return
                         }
                         val input = InputImage.fromBitmap(bitmap, 0)
                         val labeler = ImageLabeling.getClient(ImageLabelerOptions.DEFAULT_OPTIONS)
                         labeler.process(input)
                             .addOnSuccessListener { labels ->
-                                val best = labels
-                                    .sortedByDescending { it.confidence }
-                                    .take(6)
-                                    .filter { it.confidence >= 0.45f }
-                                    .map { it.text }
+                                val best = labels.sortedByDescending { it.confidence }
+                                    .take(6).filter { it.confidence >= 0.45f }.map { it.text }
                                 val description = if (best.isEmpty()) {
                                     "Consegui capturar a imagem, mas não identifiquei objetos com confiança suficiente."
                                 } else {
@@ -164,7 +143,7 @@ class VisionCameraActivity : Activity() {
                                 bitmap.recycle()
                                 labeler.close()
                                 photo.delete()
-                                finishAnalysis("A análise visual falhou: ${error.localizedMessage ?: "erro desconhecido"}.")
+                                finishAnalysis("A análise visual local falhou: ${error.localizedMessage ?: "erro desconhecido"}.")
                             }
                     } catch (error: Exception) {
                         photo.delete()
@@ -174,7 +153,7 @@ class VisionCameraActivity : Activity() {
 
                 override fun onError(exception: ImageCaptureException) {
                     photo.delete()
-                    finishAnalysis("Não consegui capturar a imagem: ${exception.message ?: "erro"}")
+                    finishAnalysis("Não consegui capturar a imagem: ${exception.message ?: "erro"}.")
                 }
             },
         )
@@ -188,13 +167,13 @@ class VisionCameraActivity : Activity() {
             status.text = description
             captureButton.isEnabled = true
             analyzing = false
-            // Close the camera after one deliberate observation.
             previewView.postDelayed({ finish() }, 900L)
         }
     }
 
     override fun onDestroy() {
-        cameraProvider?.unbindAll()
+        previewView.controller = null
+        cameraController = null
         if (::cameraExecutor.isInitialized) cameraExecutor.shutdown()
         super.onDestroy()
     }
