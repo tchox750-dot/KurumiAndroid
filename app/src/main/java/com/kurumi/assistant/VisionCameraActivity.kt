@@ -179,9 +179,11 @@ class VisionCameraActivity : Activity() {
         )
     }
 
-    private fun finishAnalysis(description: String) {
+    private fun finishAnalysis(description: String, imagePath: String? = null) {
         runOnUiThread {
-            setResult(RESULT_OK, intent.putExtra(EXTRA_VISION_DESCRIPTION, description))
+            val result = intent.putExtra(EXTRA_VISION_DESCRIPTION, description)
+            if (imagePath != null) result.putExtra(EXTRA_VISION_IMAGE_PATH, imagePath)
+            setResult(RESULT_OK, result)
             status.text = description
             captureButton.isEnabled = true
             analyzing = false
