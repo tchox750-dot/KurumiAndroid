@@ -657,7 +657,7 @@ private fun KurumiScreen(
                             border = BorderStroke(1.dp, Color(0xFF554371)),
                         ) {
                             Text(
-                                "v0.4.0",
+                                "v0.5.0",
                                 modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
                                 color = lavender,
                                 fontSize = 10.sp,
