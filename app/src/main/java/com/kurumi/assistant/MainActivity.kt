@@ -146,6 +146,7 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
                 confirmDial = { confirmDial() },
                 cancelDial = { cancelDial() },
                 pickChoice = { pickChoice(it) },
+                startVision = { startVisionMode() },
             )
         }
     }
@@ -287,6 +288,9 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
             if (grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED) pendingMicAction?.invoke()
             else setStatus("Permissão do microfone necessária.")
             pendingMicAction = null
+        } else if (requestCode == REQUEST_CAMERA) {
+            if (grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED) launchVisionCamera()
+            else publishSpeech("Preciso da sua autorização para usar a câmera. Ela permanece desligada até você pedir.")
         } else if (requestCode == REQUEST_CONTACTS) {
             val command = pendingContactCommand
             pendingContactCommand = null
@@ -512,6 +516,15 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
     }
 
     private fun runCommand(raw: String) {
+        val normalized = raw.lowercase(Locale.ROOT)
+        if (listOf("observe", "observa", "o que voce ve", "o que você vê", "olhe ao redor", "olha ao redor", "ver ao redor", "ativar camera", "ligar camera", "ligar câmera").any { normalized.contains(it) }) {
+            startVisionMode()
+            return
+        }
+        if (listOf("desligar camera", "desligar câmera", "fechar camera", "fechar câmera", "parar visao", "parar visão").any { normalized.contains(it) }) {
+            publishSpeech("A câmera já é desligada assim que termino a observação.")
+            return
+        }
         val result = CommandEngine(this).execute(raw, allowActivityLaunch = true, session = session)
         if (result.requiresContactsPermission) {
             pendingContactCommand = raw
@@ -522,6 +535,35 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
             return
         }
         applyResult(result, heard = raw)
+    }
+
+    private fun startVisionMode() {
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
+            launchVisionCamera()
+        } else {
+            requestPermissions(arrayOf(Manifest.permission.CAMERA), REQUEST_CAMERA)
+        }
+    }
+
+    private fun launchVisionCamera() {
+        setStatus("Abrindo a visão da Kurumi. A câmera só ficará ativa nesta tela.")
+        try {
+            startActivityForResult(Intent(this, VisionCameraActivity::class.java), REQUEST_VISION)
+        } catch (_: Exception) {
+            publishSpeech("Não consegui abrir a câmera neste aparelho.")
+        }
+    }
+
+    @Deprecated("Use Activity Result APIs in a future cleanup")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == REQUEST_VISION) {
+            val description = if (resultCode == RESULT_OK) {
+                data?.getStringExtra(VisionCameraActivity.EXTRA_VISION_DESCRIPTION)
+            } else null
+            if (!description.isNullOrBlank()) publishSpeech(description)
+            else setStatus("Observação encerrada. A câmera foi desligada.")
+        }
     }
 
     private fun confirmDial() {
@@ -577,6 +619,8 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
     companion object {
         private const val REQUEST_MICROPHONE = 101
         private const val REQUEST_CONTACTS = 102
+        private const val REQUEST_CAMERA = 103
+        private const val REQUEST_VISION = 104
     }
 }
 
@@ -605,6 +649,7 @@ private fun KurumiScreen(
     confirmDial: () -> Unit,
     cancelDial: () -> Unit,
     pickChoice: (Int) -> Unit,
+    startVision: () -> Unit,
 ) {
     var wakeEnabled by remember { mutableStateOf(false) }
     var command by remember { mutableStateOf("") }
@@ -926,6 +971,28 @@ private fun KurumiScreen(
                                     color = if (state.isWidgetVisible) rose else lavender,
                                     fontSize = 11.sp,
                                 )
+                            }
+                        }
+                    }
+
+                    HudSectionTitle("VISÃO", "Observação sob seu comando")
+                    Surface(
+                        modifier = Modifier.fillMaxWidth(),
+                        color = Color(0xFF171323),
+                        shape = RoundedCornerShape(18.dp),
+                        border = BorderStroke(1.dp, Color(0x665D477D)),
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(14.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Text("CÂMERA DESLIGADA POR PADRÃO", color = lavender, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                                Text("Peça para observar ao redor. A câmera fecha após cada análise.", color = muted, fontSize = 10.sp, lineHeight = 14.sp)
+                            }
+                            OutlinedButton(onClick = startVision, shape = RoundedCornerShape(13.dp)) {
+                                Text("Observar", color = cyan, fontSize = 11.sp)
                             }
                         }
                     }
