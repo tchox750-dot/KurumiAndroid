@@ -577,6 +577,7 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
     private fun analyzeCapturedVision(localDescription: String, imagePath: String?) {
         val apiKey = SecureApiKeyStore.read(this)
         if (apiKey.isNullOrBlank()) {
+            imagePath?.let { File(it).delete() }
             publishSpeech("Ainda não configurei minha chave Groq. Configure a API nas minhas configurações para ativar a análise visual inteligente.")
             setStatus("Configure a API Groq para análise visual inteligente.")
             return
