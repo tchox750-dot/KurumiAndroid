@@ -200,6 +200,7 @@ class VisionCameraActivity : Activity() {
     }
 
     companion object {
-        const val EXTRA_VISION_DESCRIPTION = "com.kurumi.assistant.VISION_DESCRIPTION"\n        const val EXTRA_VISION_IMAGE_PATH = "com.kurumi.assistant.VISION_IMAGE_PATH"
+        const val EXTRA_VISION_DESCRIPTION = "com.kurumi.assistant.VISION_DESCRIPTION"
+        const val EXTRA_VISION_IMAGE_PATH = "com.kurumi.assistant.VISION_IMAGE_PATH"
     }
 }
