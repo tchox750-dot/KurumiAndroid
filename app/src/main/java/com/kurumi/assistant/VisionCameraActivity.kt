@@ -100,16 +100,17 @@ class VisionCameraActivity : Activity() {
             val preview = Preview.Builder().build().also {
                 it.setSurfaceProvider(previewView.surfaceProvider)
             }
-            imageCapture = ImageCapture.Builder()
+            val captureUseCase = ImageCapture.Builder()
                 .setCaptureMode(ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY)
                 .build()
+            imageCapture = captureUseCase
             try {
                 provider.unbindAll()
                 provider.bindToLifecycle(
                     this,
                     CameraSelector.DEFAULT_BACK_CAMERA,
                     preview,
-                    imageCapture,
+                    captureUseCase,
                 )
                 status.text = "Estou observando. Toque para analisar uma imagem."
             } catch (error: Exception) {
