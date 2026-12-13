@@ -152,6 +152,7 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
 
     override fun onResume() {
         super.onResume()
+        consumeNotificationApproval(intent)
         if (pendingWidgetPermission) {
             pendingWidgetPermission = false
             if (Settings.canDrawOverlays(this)) {
@@ -160,6 +161,38 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
                 setStatus("A permissão para mostrar a bolinha não foi concedida.")
             }
         }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        consumeNotificationApproval(intent)
+    }
+
+    private fun consumeNotificationApproval(source: Intent?) {
+        if (source?.getBooleanExtra(NotificationInboxService.EXTRA_OPEN_NOTIFICATION, false) != true) return
+        source.removeExtra(NotificationInboxService.EXTRA_OPEN_NOTIFICATION)
+        val prefs = getSharedPreferences(NotificationInboxService.PREFS, MODE_PRIVATE)
+        val sender = prefs.getString(NotificationInboxService.KEY_SENDER, null)
+        val message = prefs.getString(NotificationInboxService.KEY_TEXT, null)
+        val app = prefs.getString(NotificationInboxService.KEY_APP, "mensagem")
+        if (sender.isNullOrBlank() || message.isNullOrBlank()) {
+            setStatus("Não encontrei uma mensagem disponível para leitura.")
+            return
+        }
+        prefs.edit()
+            .remove(NotificationInboxService.KEY_SENDER)
+            .remove(NotificationInboxService.KEY_TEXT)
+            .remove(NotificationInboxService.KEY_APP)
+            .remove(NotificationInboxService.KEY_TIME)
+            .apply()
+        val spoken = "Mensagem de $sender pelo $app. $message"
+        uiState.value = uiState.value.copy(
+            heard = "Mensagem recebida: $sender",
+            response = spoken,
+            status = "Você autorizou a leitura da mensagem.",
+        )
+        listenHandler.postDelayed({ say(spoken) }, 700L)
     }
 
     override fun onStart() {
