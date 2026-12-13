@@ -7,6 +7,8 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.net.Uri
+import java.io.File
+import java.util.concurrent.Executors
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
@@ -64,6 +66,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import java.util.Locale
@@ -85,6 +88,8 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
     private var pendingContactCommand: String? = null
     private var session = CommandEngine.Session()
     private val uiState = mutableStateOf(KurumiUiState())
+    private val visionExecutor = Executors.newSingleThreadExecutor()
+    private var pendingVisionQuestion = ""
 
     private val wakeReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
@@ -146,7 +151,8 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
                 confirmDial = { confirmDial() },
                 cancelDial = { cancelDial() },
                 pickChoice = { pickChoice(it) },
-                startVision = { startVisionMode() },
+                startVision = { startVisionMode("Observe a cena e descreva o que você vê.") },
+                openAiSettings = { startActivity(Intent(this, AiSettingsActivity::class.java)) },
             )
         }
     }
@@ -517,8 +523,8 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
 
     private fun runCommand(raw: String) {
         val normalized = raw.lowercase(Locale.ROOT)
-        if (listOf("observe", "observa", "o que voce ve", "o que você vê", "olhe ao redor", "olha ao redor", "ver ao redor", "ativar camera", "ligar camera", "ligar câmera").any { normalized.contains(it) }) {
-            startVisionMode()
+        if (listOf("observe", "observa", "o que voce ve", "o que você vê", "olhe ao redor", "olha ao redor", "ver ao redor", "ativar camera", "ligar camera", "ligar câmera", "qual a validade", "qual é a validade", "que produto", "o que estou segurando", "o que tem nessa embalagem").any { normalized.contains(it) }) {
+            startVisionMode(raw)
             return
         }
         if (listOf("desligar camera", "desligar câmera", "fechar camera", "fechar câmera", "parar visao", "parar visão").any { normalized.contains(it) }) {
@@ -537,7 +543,8 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
         applyResult(result, heard = raw)
     }
 
-    private fun startVisionMode() {
+    private fun startVisionMode(question: String) {
+        pendingVisionQuestion = question
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
             launchVisionCamera()
         } else {
@@ -561,9 +568,19 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
             val description = if (resultCode == RESULT_OK) {
                 data?.getStringExtra(VisionCameraActivity.EXTRA_VISION_DESCRIPTION)
             } else null
-            if (!description.isNullOrBlank()) publishSpeech(description)
+            if (!description.isNullOrBlank()) analyzeCapturedVision(description)
             else setStatus("Observação encerrada. A câmera foi desligada.")
         }
+    }
+
+    private fun analyzeCapturedVision(localDescription: String) {
+        val apiKey = SecureApiKeyStore.read(this)
+        if (apiKey.isNullOrBlank()) {
+            publishSpeech("Ainda não configurei minha chave Groq. Configure a API nas minhas configurações para ativar a análise visual inteligente.")
+            setStatus("Configure a API Groq para análise visual inteligente.")
+            return
+        }
+        publishSpeech(localDescription + " A conexão está configurada, mas a transferência da foto original para análise ainda precisa ser concluída.")
     }
 
     private fun confirmDial() {
@@ -611,6 +628,7 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
 
     override fun onDestroy() {
         stopSingleListen()
+        visionExecutor.shutdown()
         tts?.stop()
         tts?.shutdown()
         super.onDestroy()
@@ -650,6 +668,7 @@ private fun KurumiScreen(
     cancelDial: () -> Unit,
     pickChoice: (Int) -> Unit,
     startVision: () -> Unit,
+    openAiSettings: () -> Unit,
 ) {
     var wakeEnabled by remember { mutableStateOf(false) }
     var command by remember { mutableStateOf("") }
@@ -971,6 +990,32 @@ private fun KurumiScreen(
                                     color = if (state.isWidgetVisible) rose else lavender,
                                     fontSize = 11.sp,
                                 )
+                            }
+                        }
+                    }
+
+                    HudSectionTitle("CONFIGURAÇÕES", "Inteligência artificial")
+                    Surface(
+                        modifier = Modifier.fillMaxWidth(),
+                        color = Color(0xFF171323),
+                        shape = RoundedCornerShape(18.dp),
+                        border = BorderStroke(1.dp, Color(0x665D477D)),
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(14.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Text("GROQ · MODELOS DE TESTE", color = lavender, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                                Text(
+                                    if (SecureApiKeyStore.hasKey(LocalContext.current)) "Chave de API configurada neste aparelho."
+                                    else "Configure sua chave e escolha os modelos.",
+                                    color = muted, fontSize = 10.sp, lineHeight = 14.sp,
+                                )
+                            }
+                            OutlinedButton(onClick = openAiSettings, shape = RoundedCornerShape(13.dp)) {
+                                Text("Configurar", color = cyan, fontSize = 11.sp)
                             }
                         }
                     }
