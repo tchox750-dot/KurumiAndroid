@@ -1,6 +1,6 @@
 package com.kurumi.assistant
 
-import android.app.Activity
+import androidx.activity.ComponentActivity
 import android.os.Bundle
 import android.view.Gravity
 import android.view.ViewGroup
@@ -26,7 +26,7 @@ import java.util.concurrent.Executors
  * Camera is bound only while this explicitly opened Activity is visible.
  * A still frame is analyzed on-device first; upload happens only after explicit capture.
  */
-class VisionCameraActivity : Activity() {
+class VisionCameraActivity : ComponentActivity() {
     private lateinit var previewView: PreviewView
     private lateinit var status: TextView
     private lateinit var captureButton: Button
@@ -96,6 +96,7 @@ class VisionCameraActivity : Activity() {
                 setEnabledUseCases(CameraController.IMAGE_CAPTURE)
             }
             cameraController = controller
+            controller.bindToLifecycle(this)
             previewView.controller = controller
             status.text = "Estou observando. Toque para analisar uma imagem."
         } catch (error: Exception) {
