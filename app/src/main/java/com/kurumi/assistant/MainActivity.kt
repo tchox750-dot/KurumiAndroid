@@ -568,19 +568,47 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
             val description = if (resultCode == RESULT_OK) {
                 data?.getStringExtra(VisionCameraActivity.EXTRA_VISION_DESCRIPTION)
             } else null
-            if (!description.isNullOrBlank()) analyzeCapturedVision(description)
+            val imagePath = data?.getStringExtra(VisionCameraActivity.EXTRA_VISION_IMAGE_PATH)
+            if (!description.isNullOrBlank()) analyzeCapturedVision(description, imagePath)
             else setStatus("Observação encerrada. A câmera foi desligada.")
         }
     }
 
-    private fun analyzeCapturedVision(localDescription: String) {
+    private fun analyzeCapturedVision(localDescription: String, imagePath: String?) {
         val apiKey = SecureApiKeyStore.read(this)
         if (apiKey.isNullOrBlank()) {
             publishSpeech("Ainda não configurei minha chave Groq. Configure a API nas minhas configurações para ativar a análise visual inteligente.")
             setStatus("Configure a API Groq para análise visual inteligente.")
             return
         }
-        publishSpeech(localDescription + " A conexão está configurada, mas a transferência da foto original para análise ainda precisa ser concluída.")
+        if (imagePath.isNullOrBlank()) {
+            publishSpeech(localDescription)
+            return
+        }
+        val photo = File(imagePath)
+        if (!photo.exists()) {
+            publishSpeech("Não encontrei a foto temporária. Vamos tentar capturar novamente.")
+            return
+        }
+        val prefs = getSharedPreferences("kurumi_ai_settings", MODE_PRIVATE)
+        val visionModel = prefs.getString("vision_model", GroqApiClient.DEFAULT_VISION_MODEL)
+            ?: GroqApiClient.DEFAULT_VISION_MODEL
+        val reasoningModel = prefs.getString("reasoning_model", GroqApiClient.DEFAULT_REASONING_MODEL)
+            ?: GroqApiClient.DEFAULT_REASONING_MODEL
+        setStatus("Enviando a foto solicitada para análise visual Groq…")
+        visionExecutor.execute {
+            val result = try {
+                GroqApiClient.analyzeImage(photo, pendingVisionQuestion, apiKey, visionModel, reasoningModel)
+            } catch (error: Exception) {
+                "Não consegui concluir a análise visual: ${error.localizedMessage ?: "erro desconhecido"}."
+            } finally {
+                photo.delete()
+            }
+            runOnUiThread {
+                publishSpeech(result)
+                setStatus("Análise concluída. A foto temporária foi apagada.")
+            }
+        }
     }
 
     private fun confirmDial() {
