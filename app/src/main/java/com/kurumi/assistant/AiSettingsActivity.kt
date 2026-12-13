@@ -65,9 +65,10 @@ class AiSettingsActivity : Activity() {
             if (SecureApiKeyStore.hasKey(this)) "Chave salva · digite outra para substituir"
             else "Cole aqui sua chave gsk_…", "", secret = true)
         heading("Modelo de visão", 14f, lavender)
-        visionModelInput = field("ID do modelo visual", GroqApiClient.DEFAULT_VISION_MODEL)
+        val savedModels = getSharedPreferences("kurumi_ai_settings", MODE_PRIVATE)
+        visionModelInput = field("ID do modelo visual", savedModels.getString("vision_model", GroqApiClient.DEFAULT_VISION_MODEL) ?: GroqApiClient.DEFAULT_VISION_MODEL)
         heading("Modelo de raciocínio", 14f, lavender)
-        reasoningModelInput = field("ID do modelo de raciocínio", GroqApiClient.DEFAULT_REASONING_MODEL)
+        reasoningModelInput = field("ID do modelo de raciocínio", savedModels.getString("reasoning_model", GroqApiClient.DEFAULT_REASONING_MODEL) ?: GroqApiClient.DEFAULT_REASONING_MODEL)
         heading("A chave é criptografada com Android Keystore e fica neste aparelho. Isso protege o armazenamento local, mas não equivale a um backend: alguém com controle avançado do aparelho pode extraí-la. Não compartilhe APKs com sua chave.", 11f, muted)
         heading("As imagens só são enviadas ao Groq quando você abre a visão e toca em Capturar e analisar. Não há transmissão contínua.", 11f, muted)
         status = TextView(this).apply {
