@@ -26,6 +26,7 @@ kotlinOptions { jvmTarget = "17" }
 }
 
 dependencies {
+implementation("androidx.media3:media3-exoplayer:1.5.1")
 implementation(platform("androidx.compose:compose-bom:2024.12.01"))
 implementation("androidx.activity:activity-compose:1.10.0")
 implementation("androidx.compose.ui:ui")
