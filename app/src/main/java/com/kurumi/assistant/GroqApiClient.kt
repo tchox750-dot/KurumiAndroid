@@ -1,13 +1,13 @@
 package com.kurumi.assistant
 
-import android.util.Base64
+import android.graphics.Bitmap\nimport android.graphics.BitmapFactory\nimport android.util.Base64
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
-import java.io.File
+import java.io.ByteArrayOutputStream\nimport java.io.File
 import java.util.concurrent.TimeUnit
 
 object GroqApiClient {
@@ -37,7 +37,7 @@ object GroqApiClient {
         visionModel: String = DEFAULT_VISION_MODEL,
         reasoningModel: String = DEFAULT_REASONING_MODEL,
     ): String {
-        val imageBase64 = Base64.encodeToString(imageFile.readBytes(), Base64.NO_WRAP)
+        val imageBase64 = Base64.encodeToString(prepareImage(imageFile), Base64.NO_WRAP)
         val prompt = (question.ifBlank { "Descreva os objetos e textos importantes visíveis na imagem." }) + """
             
             Analise a imagem com cuidado. Identifique o produto real, não aceite a suposição do usuário sem conferir.
@@ -68,6 +68,26 @@ object GroqApiClient {
         """.trimIndent()
         return chatCompletion(apiKey, reasoningModel,
             JSONArray().put(JSONObject().put("role", "user").put("content", reasoningPrompt)))
+    }
+
+    private fun prepareImage(file: File): ByteArray {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFile(file.absolutePath, bounds)
+        var sample = 1
+        while (bounds.outWidth / sample > 1600 || bounds.outHeight / sample > 1600) sample *= 2
+        val bitmap = BitmapFactory.decodeFile(file.absolutePath,
+            BitmapFactory.Options().apply { inSampleSize = sample })
+            ?: throw IllegalStateException("Não consegui preparar a imagem capturada.")
+        return try {
+            ByteArrayOutputStream().use { output ->
+                if (!bitmap.compress(Bitmap.CompressFormat.JPEG, 84, output)) {
+                    throw IllegalStateException("Falha ao comprimir a imagem.")
+                }
+                output.toByteArray()
+            }
+        } finally {
+            bitmap.recycle()
+        }
     }
 
     private fun chatCompletion(apiKey: String, model: String, messages: JSONArray): String {
