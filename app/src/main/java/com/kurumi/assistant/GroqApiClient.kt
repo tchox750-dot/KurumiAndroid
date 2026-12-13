@@ -1,0 +1,100 @@
+package com.kurumi.assistant
+
+import android.util.Base64
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
+import java.util.concurrent.TimeUnit
+
+object GroqApiClient {
+    const val DEFAULT_VISION_MODEL = "qwen/qwen3.8-27b"
+    const val DEFAULT_REASONING_MODEL = "openai/gpt-oss-120b"
+    private const val BASE_URL = "https://api.groq.com/openai/v1"
+    private val http = OkHttpClient.Builder()
+        .connectTimeout(20, TimeUnit.SECONDS)
+        .readTimeout(90, TimeUnit.SECONDS)
+        .writeTimeout(45, TimeUnit.SECONDS)
+        .build()
+
+    fun testConnection(apiKey: String): String {
+        val request = Request.Builder().url("$BASE_URL/models")
+            .header("Authorization", "Bearer $apiKey").get().build()
+        http.newCall(request).execute().use { response ->
+            if (!response.isSuccessful) throw IllegalStateException(errorMessage(response.code, response.body?.string()))
+            return "Conexão com Groq confirmada."
+        }
+    }
+
+    /** Sends one still image only after the user explicitly requested a capture. */
+    fun analyzeImage(
+        imageFile: File,
+        question: String,
+        apiKey: String,
+        visionModel: String = DEFAULT_VISION_MODEL,
+        reasoningModel: String = DEFAULT_REASONING_MODEL,
+    ): String {
+        val imageBase64 = Base64.encodeToString(imageFile.readBytes(), Base64.NO_WRAP)
+        val prompt = (question.ifBlank { "Descreva os objetos e textos importantes visíveis na imagem." }) + """
+            
+            Analise a imagem com cuidado. Identifique o produto real, não aceite a suposição do usuário sem conferir.
+            Se houver embalagem, procure a data de validade e diferencie validade, fabricação e lote.
+            Nunca invente uma data. Se o texto estiver ilegível, diga que não conseguiu confirmar.
+            Responda em português brasileiro, de forma natural e concisa. Indique produto, texto/data lida,
+            tipo da data e confiança. Se não houver validade claramente identificada, informe explicitamente.
+        """.trimIndent()
+        val visionMessages = JSONArray().put(JSONObject().put("role", "user").put(
+            "content", JSONArray()
+                .put(JSONObject().put("type", "text").put("text", prompt))
+                .put(JSONObject().put("type", "image_url").put("image_url",
+                    JSONObject().put("url", "data:image/jpeg;base64,$imageBase64"))),
+        ))
+        val visionResult = chatCompletion(apiKey, visionModel, visionMessages)
+        val uncertain = listOf("não consegui confirmar", "nao consegui confirmar", "ilegível",
+            "ilegivel", "incerto", "incerta", "baixa confiança", "não está claro",
+            "nao esta claro", "pode ser", "talvez", "conflito").any { visionResult.lowercase().contains(it) }
+        if (!uncertain || reasoningModel.isBlank()) return visionResult
+
+        val reasoningPrompt = """
+            Você é o segundo verificador de uma assistente visual. Você recebeu somente o relatório abaixo,
+            não a imagem original. Verifique contradições, especialmente entre validade, fabricação e lote.
+            Não crie datas. Se a evidência for insuficiente, recomende uma foto mais próxima e nítida.
+            Responda em português brasileiro, com cautela e naturalidade.
+            Pergunta original: $question
+            Relatório visual: $visionResult
+        """.trimIndent()
+        return chatCompletion(apiKey, reasoningModel,
+            JSONArray().put(JSONObject().put("role", "user").put("content", reasoningPrompt)))
+    }
+
+    private fun chatCompletion(apiKey: String, model: String, messages: JSONArray): String {
+        val payload = JSONObject().put("model", model).put("messages", messages)
+            .put("temperature", 0.2).put("max_completion_tokens", 700)
+        val request = Request.Builder().url("$BASE_URL/chat/completions")
+            .header("Authorization", "Bearer $apiKey")
+            .header("Content-Type", "application/json")
+            .post(payload.toString().toRequestBody("application/json; charset=utf-8".toMediaType()))
+            .build()
+        http.newCall(request).execute().use { response ->
+            val body = response.body?.string()
+            if (!response.isSuccessful) throw IllegalStateException(errorMessage(response.code, body))
+            return JSONObject(body ?: throw IllegalStateException("Resposta vazia do Groq."))
+                .getJSONArray("choices").getJSONObject(0).getJSONObject("message")
+                .optString("content").takeIf { it.isNotBlank() }
+                ?: throw IllegalStateException("O modelo não retornou uma resposta.")
+        }
+    }
+
+    private fun errorMessage(code: Int, body: String?): String {
+        val detail = try { JSONObject(body.orEmpty()).getJSONObject("error").optString("message") }
+            catch (_: Exception) { body.orEmpty().take(220) }
+        return when (code) {
+            401 -> "Chave Groq inválida. Confira a chave nas configurações."
+            429 -> "Limite ou cota do Groq atingidos. Aguarde ou confira o painel da conta."
+            else -> "Groq retornou HTTP $code. $detail"
+        }
+    }
+}
