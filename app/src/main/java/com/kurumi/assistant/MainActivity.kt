@@ -90,12 +90,24 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
     private val uiState = mutableStateOf(KurumiUiState())
     private val visionExecutor = Executors.newSingleThreadExecutor()
     private var pendingVisionQuestion = ""
+    private var pendingVisionImage: File? = null
+    private var awaitingVisionQuestion = false
 
     private val wakeReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
             when (intent?.action) {
+                WakeWordService.ACTION_WAKE_EVENT -> {
+                    val phrase = intent.getStringExtra(WakeWordService.EXTRA_RECOGNIZED_PHRASE).orEmpty()
+                    val command = intent.getStringExtra(WakeWordService.EXTRA_COMMAND).orEmpty()
+                    if (command.isNotBlank()) {
+                        setHeard(phrase)
+                        runCommand(command)
+                    }
+                    return
+                }
                 KurumiBubbleService.ACTION_SKIP_SPEECH -> {
                     tts?.stop()
+                    startService(Intent(this@MainActivity, WakeWordService::class.java).setAction(WakeWordService.ACTION_RESUME_AFTER_TTS))
                     ttsSpeaking = false
                     uiState.value = uiState.value.copy(isSpeaking = false, voiceLevel = 0f)
                     publishSpeechActivity(false)
@@ -217,6 +229,7 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
             addAction(WakeWordService.ACTION_STATUS)
             addAction(KurumiBubbleService.ACTION_WIDGET_STATUS)
             addAction(KurumiBubbleService.ACTION_SKIP_SPEECH)
+            addAction(WakeWordService.ACTION_WAKE_EVENT)
         }
         if (Build.VERSION.SDK_INT >= 33) {
             registerReceiver(wakeReceiver, filter, RECEIVER_NOT_EXPORTED)
@@ -251,6 +264,7 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
                         listenHandler.post {
                             // Never let the microphone recognizer capture Kurumi's own TTS output.
                             ttsSpeaking = true
+                            startService(Intent(this@MainActivity, WakeWordService::class.java).setAction(WakeWordService.ACTION_PAUSE_FOR_TTS))
                             listenHandler.removeCallbacks(restartListening)
                             destroySpeechRecognizer()
                             uiState.value = uiState.value.copy(isSpeaking = true, voiceLevel = 0.35f)
@@ -265,6 +279,7 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
                             uiState.value = uiState.value.copy(isSpeaking = false, voiceLevel = 0f)
                             publishSpeechActivity(false)
                             if (continuousListening) scheduleListeningRestart(350L)
+                            startService(Intent(this@MainActivity, WakeWordService::class.java).setAction(WakeWordService.ACTION_RESUME_AFTER_TTS))
                         }
                     }
 
@@ -275,6 +290,7 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
                             uiState.value = uiState.value.copy(isSpeaking = false, voiceLevel = 0f)
                             publishSpeechActivity(false)
                             if (continuousListening) scheduleListeningRestart(1000L)
+                            startService(Intent(this@MainActivity, WakeWordService::class.java).setAction(WakeWordService.ACTION_RESUME_AFTER_TTS))
                         }
                     }
 
@@ -545,7 +561,15 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
 
     private fun runCommand(raw: String) {
         val normalized = raw.lowercase(Locale.ROOT)
-        if (listOf("observe", "observa", "o que voce ve", "o que você vê", "olhe ao redor", "olha ao redor", "ver ao redor", "ativar camera", "ligar camera", "ligar câmera", "qual a validade", "qual é a validade", "que produto", "o que estou segurando", "o que tem nessa embalagem").any { normalized.contains(it) }) {
+        if (awaitingVisionQuestion) {
+            val photo = pendingVisionImage
+            awaitingVisionQuestion = false
+            pendingVisionImage = null
+            if (photo != null) analyzeCapturedVision(raw, photo.absolutePath)
+            else publishSpeech("A foto não está mais disponível. Vamos observar novamente.")
+            return
+        }
+        if (listOf("observe", "observa", "o que voce ve", "o que você vê", "olhe ao redor", "olha ao redor", "ver ao redor", "ativar camera", "ligar camera", "ligar câmera").any { normalized.contains(it) }) {
             startVisionMode(raw)
             return
         }
@@ -591,8 +615,14 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
                 data?.getStringExtra(VisionCameraActivity.EXTRA_VISION_DESCRIPTION)
             } else null
             val imagePath = data?.getStringExtra(VisionCameraActivity.EXTRA_VISION_IMAGE_PATH)
-            if (!description.isNullOrBlank()) analyzeCapturedVision(description, imagePath)
-            else setStatus("Observação encerrada. A câmera foi desligada.")
+            if (!description.isNullOrBlank() && !imagePath.isNullOrBlank()) {
+                pendingVisionImage = File(imagePath)
+                awaitingVisionQuestion = true
+                continuousListening = false
+                stopSingleListen()
+                publishSpeech("A foto está pronta, querido. O que deseja saber sobre ela? Pode perguntar sobre o objeto, a marca ou algum texto.")
+                ensureMicPermission { startSingleListen() }
+            } else setStatus("Observação encerrada. A câmera foi desligada.")
         }
     }
 
@@ -678,6 +708,8 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
     }
 
     override fun onDestroy() {
+        pendingVisionImage?.delete()
+        pendingVisionImage = null
         stopSingleListen()
         visionExecutor.shutdown()
         tts?.stop()
