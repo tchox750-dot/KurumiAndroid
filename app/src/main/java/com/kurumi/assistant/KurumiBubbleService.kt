@@ -118,7 +118,7 @@ class KurumiBubbleService : Service() {
             statusText?.text = "Ativando a escuta…"
         }, matchWrap())
         panel?.addView(actionText("Ⅱ   Pular fala", Color.rgb(255, 210, 150)) {
-            sendBroadcast(Intent(ACTION_SKIP_SPEECH).setPackage(packageName))
+            sendVoiceAction(WakeWordService.ACTION_SKIP_SPEECH)
         }, matchWrap().apply { topMargin = dp(7) })
         panel?.addView(actionText("■   Parar escuta", Color.WHITE) {
             sendVoiceAction(WakeWordService.ACTION_PAUSE_LISTENING)
