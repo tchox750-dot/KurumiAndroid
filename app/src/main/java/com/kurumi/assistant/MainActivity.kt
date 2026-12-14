@@ -166,6 +166,7 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
                 pickChoice = { pickChoice(it) },
                 startVision = { startVisionMode("") },
                 openAiSettings = { startActivity(Intent(this, AiSettingsActivity::class.java)) },
+                clearConversation = { ConversationStore.clear(this); uiState.value = uiState.value.copy(messages = emptyList()) },
             )
         }
     }
@@ -217,6 +218,7 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
 
     override fun onStart() {
         super.onStart()
+        getSharedPreferences("kurumi_runtime", MODE_PRIVATE).edit().putBoolean("activity_visible", true).apply()
         val filter = IntentFilter(WakeWordService.ACTION_WAKE_EVENT).apply {
             addAction(WakeWordService.ACTION_STATUS)
             addAction(KurumiBubbleService.ACTION_WIDGET_STATUS)
@@ -232,6 +234,7 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
     }
 
     override fun onStop() {
+        getSharedPreferences("kurumi_runtime", MODE_PRIVATE).edit().putBoolean("activity_visible", false).apply()
         if (continuousListening) {
             stopSingleListen()
             setStatus("Escuta contínua pausada porque a Kurumi saiu de primeiro plano.")
@@ -759,6 +762,7 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
     }
 
     override fun onDestroy() {
+        getSharedPreferences("kurumi_runtime", MODE_PRIVATE).edit().putBoolean("activity_visible", false).apply()
         pendingVisionImage?.delete()
         pendingVisionImage = null
         stopSingleListen()
@@ -805,6 +809,7 @@ private fun KurumiScreen(
     pickChoice: (Int) -> Unit,
     startVision: () -> Unit,
     openAiSettings: () -> Unit,
+    clearConversation: () -> Unit,
 ) {
     var wakeEnabled by remember { mutableStateOf(false) }
     var command by remember { mutableStateOf("") }
@@ -1199,7 +1204,7 @@ private fun KurumiScreen(
                                     Text("A conversa continua de onde parou.", color = muted, fontSize = 10.sp)
                                 }
                                 OutlinedButton(
-                                    onClick = { ConversationStore.clear(LocalContext.current); },
+                                    onClick = clearConversation,
                                     shape = RoundedCornerShape(12.dp),
                                     border = BorderStroke(1.dp, Color(0xFF55456F)),
                                 ) { Text("Limpar", color = rose, fontSize = 10.sp) }
