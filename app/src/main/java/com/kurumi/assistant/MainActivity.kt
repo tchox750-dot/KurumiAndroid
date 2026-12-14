@@ -129,17 +129,7 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
                     uiState.value = uiState.value.copy(isWidgetVisible = visible)
                     return
                 }
-                WakeWordService.ACTION_WAKE_EVENT -> Unit
                 else -> return
-            }
-            val phrase = intent.getStringExtra(WakeWordService.EXTRA_RECOGNIZED_PHRASE).orEmpty()
-            val command = intent.getStringExtra(WakeWordService.EXTRA_COMMAND).orEmpty()
-            val alreadyExecuted = intent.getBooleanExtra(WakeWordService.EXTRA_EXECUTED_BACKGROUND, false)
-            setHeard(phrase)
-            when {
-                command.isBlank() -> publishSpeech("Estou aqui. Qual é o comando?")
-                alreadyExecuted -> publishSpeech("Comando executado: $command.")
-                else -> runCommand(command)
             }
         }
     }
@@ -600,6 +590,7 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
 
     private fun launchVisionCamera() {
         setStatus("Abrindo a visão da Kurumi. A câmera só ficará ativa nesta tela.")
+        startService(Intent(this, WakeWordService::class.java).setAction(WakeWordService.ACTION_PAUSE_FOR_TTS))
         try {
             startActivityForResult(Intent(this, VisionCameraActivity::class.java), REQUEST_VISION)
         } catch (_: Exception) {
@@ -621,7 +612,11 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
                 continuousListening = false
                 stopSingleListen()
                 publishSpeech("A foto está pronta, querido. O que deseja saber sobre ela? Pode perguntar sobre o objeto, a marca ou algum texto.")
-                ensureMicPermission { startSingleListen() }
+                if (uiState.value.isWidgetVisible) {
+                    startService(Intent(this, WakeWordService::class.java).setAction(WakeWordService.ACTION_RESUME_AFTER_TTS))
+                } else {
+                    ensureMicPermission { startSingleListen() }
+                }
             } else setStatus("Observação encerrada. A câmera foi desligada.")
         }
     }
