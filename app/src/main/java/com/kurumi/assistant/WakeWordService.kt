@@ -32,6 +32,7 @@ class WakeWordService : Service() {
     private var restarting = false
     private var awaitingCommand = false
     private var widgetConversationMode = false
+    private var pausedForTts = false
     private var consecutiveErrors = 0
     private val voicePreferences by lazy { getSharedPreferences("kurumi_voice_state", MODE_PRIVATE) }
     private val clearAwaitingCommand = Runnable {
@@ -65,6 +66,18 @@ class WakeWordService : Service() {
                 awaitingCommand = false
                 voicePreferences.edit().putBoolean(KEY_WANTS_LISTENING, true).apply()
                 startListening()
+            }
+            ACTION_PAUSE_FOR_TTS -> {
+                pausedForTts = true
+                stopRecognizerOnly()
+                publishListeningState(false)
+            }
+            ACTION_RESUME_AFTER_TTS -> {
+                pausedForTts = false
+                if (voicePreferences.getBoolean(KEY_WANTS_LISTENING, false)) {
+                    active = true
+                    scheduleRestart(300)
+                }
             }
             ACTION_PAUSE_LISTENING -> {
                 widgetConversationMode = false
@@ -147,7 +160,7 @@ class WakeWordService : Service() {
     }
 
     private fun listenOnce() {
-        if (!active || restarting) return
+        if (!active || restarting || pausedForTts) return
         destroyRecognizer()
         val current = try {
             SpeechRecognizer.createSpeechRecognizer(this)
@@ -279,6 +292,12 @@ class WakeWordService : Service() {
         }, delayMs)
     }
 
+    private fun stopRecognizerOnly() {
+        restarting = false
+        handler.removeCallbacksAndMessages(null)
+        destroyRecognizer()
+    }
+
     private fun destroyRecognizer() {
         try {
             recognizer?.cancel()
@@ -345,6 +364,8 @@ class WakeWordService : Service() {
         const val ACTION_WIDGET_IDLE = "com.kurumi.assistant.action.WIDGET_IDLE"
         const val ACTION_RESUME_LISTENING = "com.kurumi.assistant.action.RESUME_LISTENING"
         const val ACTION_PAUSE_LISTENING = "com.kurumi.assistant.action.PAUSE_LISTENING"
+        const val ACTION_PAUSE_FOR_TTS = "com.kurumi.assistant.action.PAUSE_FOR_TTS"
+        const val ACTION_RESUME_AFTER_TTS = "com.kurumi.assistant.action.RESUME_AFTER_TTS"
         const val ACTION_STATUS = "com.kurumi.assistant.action.VOICE_STATUS"
         const val EXTRA_LISTENING = "listening"
         const val EXTRA_VOICE_LEVEL = "voice_level"
