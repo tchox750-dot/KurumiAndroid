@@ -93,6 +93,7 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
     private var pendingVisionQuestion = ""
     private var pendingVisionImage: File? = null
     private var awaitingVisionQuestion = false
+    private var activeVisionSession = false
 
     private val wakeReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
@@ -552,7 +553,7 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
 
     private fun runCommand(raw: String) {
         val normalized = raw.lowercase(Locale.ROOT)
-        if (awaitingVisionQuestion) {
+        if (activeVisionSession && awaitingVisionQuestion) {
             val photo = pendingVisionImage
             awaitingVisionQuestion = false
             pendingVisionImage = null
@@ -622,6 +623,7 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
     }
 
     private fun startVisionMode(question: String) {
+        activeVisionSession = true
         pendingVisionQuestion = question
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
             launchVisionCamera()
@@ -659,12 +661,15 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
                 } else {
                     pendingVisionImage = photo
                     awaitingVisionQuestion = true
-                    continuousListening = false
-                    stopSingleListen()
                     publishSpeech("A foto está pronta, querido. O que deseja saber sobre ela? Pode perguntar sobre o objeto, a marca ou algum texto.")
-                    if (!uiState.value.isWidgetVisible) ensureMicPermission { startSingleListen() }
+                    if (uiState.value.isWidgetVisible) {
+                        startService(Intent(this, WakeWordService::class.java).setAction(WakeWordService.ACTION_RESUME_LISTENING))
+                    } else if (!continuousListening) ensureMicPermission { startSingleListen() }
                 }
-            } else setStatus("Observação encerrada. A câmera foi desligada.")
+            } else {
+                activeVisionSession = false
+                setStatus("Observação encerrada. A câmera foi desligada.")
+            }
         }
     }
 
@@ -699,9 +704,13 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
             } finally {
                 photo.delete()
             }
+            val saved = ConversationStore.append(this, "assistant", result)
             runOnUiThread {
-                publishSpeech(result)
-                setStatus("Análise concluída. A foto temporária foi apagada.")
+                uiState.value = uiState.value.copy(messages = saved, response = result, status = "Análise concluída. A foto temporária foi apagada.")
+                say(result)
+                if (uiState.value.isWidgetVisible) {
+                    startService(Intent(this, WakeWordService::class.java).setAction(WakeWordService.ACTION_RESUME_LISTENING))
+                } else if (!continuousListening) ensureMicPermission { startSingleListen() }
             }
         }
     }
