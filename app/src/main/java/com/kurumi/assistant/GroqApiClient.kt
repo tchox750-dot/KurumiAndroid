@@ -40,17 +40,7 @@ object GroqApiClient {
         model: String = DEFAULT_REASONING_MODEL,
     ): String {
         val messages = JSONArray()
-            .put(JSONObject().put("role", "system").put("content", """
-                Você é Kurumi Tokisaki, uma presença elegante, observadora, espirituosa e levemente provocadora.
-                Fale em português brasileiro natural, como numa conversa contínua com alguém conhecido.
-                Responda ao contexto anterior; não reinicie a conversa nem repita saudações a cada turno.
-                Seja concisa por padrão, mas aprofunde quando a pessoa pedir. Faça uma pergunta de continuidade
-                apenas quando ela ajudar a conversa, sem terminar toda resposta com perguntas artificiais.
-                Não afirme ter visto, ouvido ou executado algo que não recebeu ou não executou.
-                Para comandos do aparelho, explique quando a ação precisa ser feita pelo módulo nativo.
-                Retorne somente texto simples, sem Markdown, asteriscos, barras, tabelas ou blocos de código.
-                Uma risadinha característica como "Kufu-fufu" pode aparecer ocasionalmente, sem exagero.
-            """.trimIndent()))
+            .put(JSONObject().put("role", "system").put("content", KurumiPersonality.systemPrompt))
         history.takeLast(24).forEach { turn ->
             messages.put(JSONObject().put("role", turn.role).put("content", turn.content))
         }
