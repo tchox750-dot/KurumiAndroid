@@ -607,21 +607,26 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
             } else null
             val imagePath = data?.getStringExtra(VisionCameraActivity.EXTRA_VISION_IMAGE_PATH)
             if (!description.isNullOrBlank() && !imagePath.isNullOrBlank()) {
-                pendingVisionImage = File(imagePath)
-                awaitingVisionQuestion = true
-                continuousListening = false
-                stopSingleListen()
-                publishSpeech("A foto está pronta, querido. O que deseja saber sobre ela? Pode perguntar sobre o objeto, a marca ou algum texto.")
-                if (uiState.value.isWidgetVisible) {
-                    startService(Intent(this, WakeWordService::class.java).setAction(WakeWordService.ACTION_RESUME_AFTER_TTS))
+                val photo = File(imagePath)
+                val initialQuestion = pendingVisionQuestion
+                pendingVisionQuestion = ""
+                val alreadyAsked = listOf("o que", "qual", "quem", "como", "me diga", "me fala", "me fale", "descreva", "identifique", "leia")
+                    .any { initialQuestion.lowercase(Locale.ROOT).contains(it) }
+                if (alreadyAsked) {
+                    analyzeCapturedVision(initialQuestion, photo.absolutePath)
                 } else {
-                    ensureMicPermission { startSingleListen() }
+                    pendingVisionImage = photo
+                    awaitingVisionQuestion = true
+                    continuousListening = false
+                    stopSingleListen()
+                    publishSpeech("A foto está pronta, querido. O que deseja saber sobre ela? Pode perguntar sobre o objeto, a marca ou algum texto.")
+                    if (!uiState.value.isWidgetVisible) ensureMicPermission { startSingleListen() }
                 }
             } else setStatus("Observação encerrada. A câmera foi desligada.")
         }
     }
 
-    private fun analyzeCapturedVision(localDescription: String, imagePath: String?) {
+    private fun analyzeCapturedVision(question: String, imagePath: String?) {
         val apiKey = SecureApiKeyStore.read(this)
         if (apiKey.isNullOrBlank()) {
             imagePath?.let { File(it).delete() }
@@ -630,7 +635,7 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
             return
         }
         if (imagePath.isNullOrBlank()) {
-            publishSpeech(localDescription)
+            publishSpeech("Não encontrei a foto para analisar. Vamos capturar novamente.")
             return
         }
         val photo = File(imagePath)
@@ -646,7 +651,7 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
         setStatus("Enviando a foto solicitada para análise visual Groq…")
         visionExecutor.execute {
             val result = try {
-                GroqApiClient.analyzeImage(photo, pendingVisionQuestion, apiKey, visionModel, reasoningModel)
+                GroqApiClient.analyzeImage(photo, question, apiKey, visionModel, reasoningModel)
             } catch (error: Exception) {
                 "Não consegui concluir a análise visual: ${error.localizedMessage ?: "erro desconhecido"}."
             } finally {
