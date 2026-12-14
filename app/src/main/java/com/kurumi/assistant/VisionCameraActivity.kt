@@ -119,33 +119,9 @@ class VisionCameraActivity : ComponentActivity() {
                 override fun onImageSaved(output: ImageCapture.OutputFileResults) {
                     runOnUiThread { status.text = "Analisando o que estou vendo…" }
                     try {
-                        val bitmap = android.graphics.BitmapFactory.decodeFile(photo.absolutePath)
-                        if (bitmap == null) {
-                            photo.delete()
-                            finishAnalysis("Não consegui ler a imagem capturada.")
-                            return
-                        }
-                        val input = InputImage.fromBitmap(bitmap, 0)
-                        val labeler = ImageLabeling.getClient(ImageLabelerOptions.DEFAULT_OPTIONS)
-                        labeler.process(input)
-                            .addOnSuccessListener { labels ->
-                                val best = labels.sortedByDescending { it.confidence }
-                                    .take(6).filter { it.confidence >= 0.45f }.map { it.text }
-                                val description = if (best.isEmpty()) {
-                                    "Consegui capturar a imagem, mas não identifiquei objetos com confiança suficiente."
-                                } else {
-                                    "Na cena, identifiquei: ${best.joinToString(", ")}."
-                                }
-                                bitmap.recycle()
-                                labeler.close()
-                                finishAnalysis(description, photo.absolutePath)
-                            }
-                            .addOnFailureListener { error ->
-                                bitmap.recycle()
-                                labeler.close()
-                                photo.delete()
-                                finishAnalysis("A análise visual local falhou: ${error.localizedMessage ?: "erro desconhecido"}.")
-                            }
+                        // Do not guess from generic local labels. Keep the still image
+                        // for the user's actual question in MainActivity.
+                        finishAnalysis("Foto capturada. Aguardando sua pergunta.", photo.absolutePath)
                     } catch (error: Exception) {
                         photo.delete()
                         finishAnalysis("Não consegui analisar essa imagem.")
