@@ -41,13 +41,19 @@ object GroqApiClient {
         reasoningModel: String = DEFAULT_REASONING_MODEL,
     ): String {
         val imageBase64 = Base64.encodeToString(prepareImage(imageFile), Base64.NO_WRAP)
-        val prompt = (question.ifBlank { "Descreva os objetos e textos importantes visíveis na imagem." }) + """
-            
-            Analise a imagem com cuidado. Identifique o produto real, não aceite a suposição do usuário sem conferir.
-            Se houver embalagem, procure a data de validade e diferencie validade, fabricação e lote.
-            Nunca invente uma data. Se o texto estiver ilegível, diga que não conseguiu confirmar.
-            Responda em português brasileiro, de forma natural e concisa. Indique produto, texto/data lida,
-            tipo da data e confiança. Se não houver validade claramente identificada, informe explicitamente.
+        val prompt = """
+            Você é a visão da Kurumi. Responda somente ao que o usuário perguntou.
+            Não faça inspeção genérica e não procure validade, lote ou fabricação,
+            a menos que o usuário pergunte sobre isso.
+            Leia textos, marcas, logotipos e elementos que estejam realmente legíveis.
+            Não deduza o conteúdo de uma caixa apenas pela cor, pelo desenho ou por uma palavra parcial.
+            Não confunda marca, nome impresso ou emblema com o produto dentro da embalagem.
+            Se não houver evidência suficiente, diga que não consegue confirmar e peça uma foto
+            mais próxima, de frente e com boa iluminação. Nunca invente marca, produto, texto ou data.
+            Diferencie o que está visível do que é hipótese.
+            Responda em português brasileiro, texto simples, sem Markdown, asteriscos, barras,
+            listas decorativas, tabelas ou blocos de código. Seja breve e natural.
+            Pergunta do usuário: ${question.ifBlank { "Descreva apenas os elementos claramente visíveis." }}
         """.trimIndent()
         val visionMessages = JSONArray().put(JSONObject().put("role", "user").put(
             "content", JSONArray()
