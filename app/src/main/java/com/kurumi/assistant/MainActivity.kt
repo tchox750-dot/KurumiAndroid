@@ -87,8 +87,9 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
     private var pendingWidgetPermission = false
     private var pendingContactCommand: String? = null
     private var session = CommandEngine.Session()
-    private val uiState = mutableStateOf(KurumiUiState())
+    private val uiState = mutableStateOf(KurumiUiState(messages = ConversationStore.read(this)))
     private val visionExecutor = Executors.newSingleThreadExecutor()
+    private val chatExecutor = Executors.newSingleThreadExecutor()
     private var pendingVisionQuestion = ""
     private var pendingVisionImage: File? = null
     private var awaitingVisionQuestion = false
@@ -567,6 +568,11 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
             publishSpeech("A câmera já é desligada assim que termino a observação.")
             return
         }
+        val parsedAction = CommandEngine(this).parse(raw)
+        if (parsedAction is CommandEngine.Action.Unknown && session.choices.isEmpty() && session.pendingDial == null) {
+            sendChatMessage(raw)
+            return
+        }
         val result = CommandEngine(this).execute(raw, allowActivityLaunch = true, session = session)
         if (result.requiresContactsPermission) {
             pendingContactCommand = raw
@@ -577,6 +583,42 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
             return
         }
         applyResult(result, heard = raw)
+    }
+
+    private fun sendChatMessage(raw: String) {
+        val message = raw.trim()
+        if (message.isBlank()) return
+        val apiKey = SecureApiKeyStore.read(this)
+        if (apiKey.isNullOrBlank()) {
+            publishSpeech("Para conversar comigo usando inteligência artificial, configure sua chave Groq nas configurações.")
+            return
+        }
+        val historyBefore = ConversationStore.read(this)
+        val updated = ConversationStore.append(this, "user", message)
+        uiState.value = uiState.value.copy(
+            heard = message,
+            messages = updated,
+            status = "Kurumi está pensando…",
+        )
+        val prefs = getSharedPreferences("kurumi_ai_settings", MODE_PRIVATE)
+        val model = prefs.getString("reasoning_model", GroqApiClient.DEFAULT_REASONING_MODEL)
+            ?: GroqApiClient.DEFAULT_REASONING_MODEL
+        chatExecutor.execute {
+            val answer = try {
+                GroqApiClient.chat(message, historyBefore, apiKey, model)
+            } catch (error: Exception) {
+                "Tive um problema ao responder: ${error.localizedMessage ?: "não consegui acessar o modelo agora"}."
+            }
+            val saved = ConversationStore.append(this, "assistant", answer)
+            runOnUiThread {
+                uiState.value = uiState.value.copy(
+                    messages = saved,
+                    response = answer,
+                    status = if (continuousListening) "Pode continuar. Estou ouvindo." else "Resposta pronta.",
+                )
+                say(answer)
+            }
+        }
     }
 
     private fun startVisionMode(question: String) {
@@ -712,6 +754,7 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
         pendingVisionImage = null
         stopSingleListen()
         visionExecutor.shutdown()
+        chatExecutor.shutdown()
         tts?.stop()
         tts?.shutdown()
         super.onDestroy()
@@ -736,6 +779,7 @@ private data class KurumiUiState(
     val voiceLevel: Float = 0f,
     val choices: List<PhoneController.Contact> = emptyList(),
     val pendingDial: PhoneController.Contact? = null,
+    val messages: List<ConversationTurn> = emptyList(),
 )
 
 @Composable
