@@ -283,6 +283,18 @@ class WakeWordService : Service() {
             updateNotification("Kurumi foi chamada. Diga o que deseja.")
             return
         }
+        val normalizedCommand = command.lowercase(Locale.ROOT)
+        val needsCameraUi = listOf("camera", "câmera", "observe", "observa", "o que você vê", "o que voce ve", "olhe ao redor")
+            .any { normalizedCommand.contains(it) }
+        if (needsCameraUi) {
+            sendBroadcast(
+                Intent(ACTION_WAKE_EVENT).setPackage(packageName)
+                    .putExtra(EXTRA_RECOGNIZED_PHRASE, normalized)
+                    .putExtra(EXTRA_COMMAND, command)
+                    .putExtra(EXTRA_EXECUTED_BACKGROUND, false),
+            )
+            return
+        }
         val action = CommandEngine(this).parse(command)
         if (action is CommandEngine.Action.Unknown) {
             handleChatInBackground(command)
