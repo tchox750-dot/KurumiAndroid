@@ -38,9 +38,12 @@ object GroqApiClient {
         history: List<ConversationTurn>,
         apiKey: String,
         model: String = DEFAULT_REASONING_MODEL,
+        adaptiveContext: String = "",
     ): String {
+        val systemPrompt = if (adaptiveContext.isBlank()) KurumiPersonality.systemPrompt
+            else KurumiPersonality.systemPrompt + "\n\n" + adaptiveContext
         val messages = JSONArray()
-            .put(JSONObject().put("role", "system").put("content", KurumiPersonality.systemPrompt))
+            .put(JSONObject().put("role", "system").put("content", systemPrompt))
         history.takeLast(24).forEach { turn ->
             messages.put(JSONObject().put("role", turn.role).put("content", turn.content))
         }
