@@ -5,6 +5,8 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
+import android.speech.tts.TextToSpeech
+import java.util.concurrent.Executors
 import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.media.AudioManager
@@ -34,6 +36,11 @@ class WakeWordService : Service() {
     private var widgetConversationMode = false
     private var pausedForTts = false
     private var consecutiveErrors = 0
+    private val chatExecutor = Executors.newSingleThreadExecutor()
+    private var tts: TextToSpeech? = null
+    private var ttsReady = false
+    private var speaking = false
+    private var chatBusy = false
     private val voicePreferences by lazy { getSharedPreferences("kurumi_voice_state", MODE_PRIVATE) }
     private val clearAwaitingCommand = Runnable {
         if (awaitingCommand) {
@@ -45,6 +52,10 @@ class WakeWordService : Service() {
     override fun onCreate() {
         super.onCreate()
         createNotificationChannel()
+        tts = TextToSpeech(this) { status ->
+            ttsReady = status == TextToSpeech.SUCCESS
+            if (ttsReady) tts?.setLanguage(Locale("pt", "BR"))
+        }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -66,6 +77,13 @@ class WakeWordService : Service() {
                 awaitingCommand = false
                 voicePreferences.edit().putBoolean(KEY_WANTS_LISTENING, true).apply()
                 startListening()
+            }
+            ACTION_SKIP_SPEECH -> {
+                tts?.stop()
+                speaking = false
+                pausedForTts = false
+                publishSpeechState(false)
+                if (voicePreferences.getBoolean(KEY_WANTS_LISTENING, false)) scheduleRestart(250)
             }
             ACTION_PAUSE_FOR_TTS -> {
                 pausedForTts = true
@@ -218,7 +236,7 @@ class WakeWordService : Service() {
                 val phrase = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
                     ?.firstOrNull().orEmpty()
                 handlePhrase(phrase)
-                scheduleRestart(700)
+                if (!speaking && !chatBusy) scheduleRestart(450)
             }
             override fun onPartialResults(partialResults: Bundle?) { }
             override fun onEvent(eventType: Int, params: Bundle?) { }
@@ -229,7 +247,7 @@ class WakeWordService : Service() {
             putExtra(RecognizerIntent.EXTRA_LANGUAGE, "pt-BR")
             putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, "pt-BR")
             putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 3)
-            putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, false)
+            putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
             putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 2200L)
             putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 1400L)
         }
@@ -261,7 +279,16 @@ class WakeWordService : Service() {
         } else {
             handler.removeCallbacks(clearAwaitingCommand)
         }
-        val executedInBackground = command.isNotBlank() && handleSafeBackgroundCommand(command)
+        if (command.isBlank()) {
+            updateNotification("Kurumi foi chamada. Diga o que deseja.")
+            return
+        }
+        val action = CommandEngine(this).parse(command)
+        if (action is CommandEngine.Action.Unknown) {
+            handleChatInBackground(command)
+            return
+        }
+        val executedInBackground = handleSafeBackgroundCommand(command)
         val broadcast = Intent(ACTION_WAKE_EVENT).setPackage(packageName)
             .putExtra(EXTRA_RECOGNIZED_PHRASE, normalized)
             .putExtra(EXTRA_COMMAND, command)
@@ -275,6 +302,43 @@ class WakeWordService : Service() {
         }
     }
 
+    private fun handleChatInBackground(text: String) {
+        if (chatBusy) { updateNotification("Ainda estou preparando minha resposta. Um instante…"); return }
+        val apiKey = SecureApiKeyStore.read(this)
+        if (apiKey.isNullOrBlank()) { speak("Configure sua chave Groq nas configurações para conversarmos."); return }
+        chatBusy = true
+        val history = ConversationStore.read(this)
+        ConversationStore.append(this, "user", text)
+        updateNotification("Kurumi está pensando…")
+        val prefs = getSharedPreferences("kurumi_ai_settings", MODE_PRIVATE)
+        val model = prefs.getString("reasoning_model", GroqApiClient.DEFAULT_REASONING_MODEL) ?: GroqApiClient.DEFAULT_REASONING_MODEL
+        chatExecutor.execute {
+            val answer = try { GroqApiClient.chat(text, history, apiKey, model) }
+                catch (error: Exception) { "Não consegui responder agora. ${error.localizedMessage ?: "Tente novamente em instantes."}" }
+            ConversationStore.append(this, "assistant", answer)
+            handler.post { chatBusy = false; updateNotification("Kurumi respondeu. Pode continuar conversando."); speak(answer) }
+        }
+    }
+
+    private fun speak(text: String) {
+        val safe = text.replace(Regex("[*_~|]"), " ").replace(Regex("\\s*/\\s*"), ", ").replace(Regex("\\s+"), " ").trim()
+        if (safe.isBlank() || !ttsReady) { if (voicePreferences.getBoolean(KEY_WANTS_LISTENING, false)) scheduleRestart(500); return }
+        pausedForTts = true; stopRecognizerOnly(); speaking = true; publishSpeechState(true)
+        val id = "kurumi_bg_${System.currentTimeMillis()}"
+        tts?.setOnUtteranceProgressListener(object : android.speech.tts.UtteranceProgressListener() {
+            override fun onStart(utteranceId: String?) { }
+            override fun onDone(utteranceId: String?) { resumeAfterSpeech() }
+            @Deprecated("Deprecated by Android") override fun onError(utteranceId: String?) { resumeAfterSpeech() }
+            override fun onError(utteranceId: String?, errorCode: Int) { resumeAfterSpeech() }
+        })
+        if (tts?.speak(safe, TextToSpeech.QUEUE_FLUSH, null, id) == TextToSpeech.ERROR) resumeAfterSpeech()
+    }
+
+    private fun resumeAfterSpeech() { handler.post { speaking = false; pausedForTts = false; publishSpeechState(false); if (voicePreferences.getBoolean(KEY_WANTS_LISTENING, false)) scheduleRestart(450) } }
+
+    private fun publishSpeechState(isSpeaking: Boolean) {
+        sendBroadcast(Intent(KurumiBubbleService.ACTION_SPEECH_STATE).setPackage(packageName).putExtra(KurumiBubbleService.EXTRA_SPEAKING, isSpeaking))
+    }
     /** Executes only actions permitted while the service is in the background. */
     private fun handleSafeBackgroundCommand(raw: String): Boolean {
         val result = CommandEngine(this).execute(raw, allowActivityLaunch = false)
@@ -353,6 +417,9 @@ class WakeWordService : Service() {
 
     override fun onDestroy() {
         stopListening()
+        chatExecutor.shutdown()
+        tts?.stop()
+        tts?.shutdown()
         super.onDestroy()
     }
 
@@ -366,6 +433,7 @@ class WakeWordService : Service() {
         const val ACTION_PAUSE_LISTENING = "com.kurumi.assistant.action.PAUSE_LISTENING"
         const val ACTION_PAUSE_FOR_TTS = "com.kurumi.assistant.action.PAUSE_FOR_TTS"
         const val ACTION_RESUME_AFTER_TTS = "com.kurumi.assistant.action.RESUME_AFTER_TTS"
+        const val ACTION_SKIP_SPEECH = "com.kurumi.assistant.action.SKIP_SPEECH"
         const val ACTION_STATUS = "com.kurumi.assistant.action.VOICE_STATUS"
         const val EXTRA_LISTENING = "listening"
         const val EXTRA_VOICE_LEVEL = "voice_level"
