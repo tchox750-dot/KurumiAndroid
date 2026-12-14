@@ -1178,31 +1178,79 @@ private fun KurumiScreen(
                         }
                     }
 
-                    HudSectionTitle("CONSOLE", "Enviar um comando")
+                    HudSectionTitle("CONVERSA", "Fale com a Kurumi")
                     Surface(
                         modifier = Modifier.fillMaxWidth(),
-                        color = panel,
-                        shape = RoundedCornerShape(20.dp),
-                        border = BorderStroke(1.dp, Color(0x554E4166)),
+                        color = Color(0xCC171323),
+                        shape = RoundedCornerShape(22.dp),
+                        border = BorderStroke(1.dp, Color(0x665D477D)),
                     ) {
                         Column(
                             modifier = Modifier.padding(14.dp),
-                            verticalArrangement = Arrangement.spacedBy(9.dp),
+                            verticalArrangement = Arrangement.spacedBy(12.dp),
                         ) {
-                            Text(
-                                "ENTRADA MANUAL",
-                                color = muted,
-                                fontSize = 9.sp,
-                                fontWeight = FontWeight.Bold,
-                                letterSpacing = 1.5.sp,
-                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                    Text("KURUMI CHAT", color = lavender, fontSize = 10.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.3.sp)
+                                    Text("A conversa continua de onde parou.", color = muted, fontSize = 10.sp)
+                                }
+                                OutlinedButton(
+                                    onClick = { ConversationStore.clear(LocalContext.current); },
+                                    shape = RoundedCornerShape(12.dp),
+                                    border = BorderStroke(1.dp, Color(0xFF55456F)),
+                                ) { Text("Limpar", color = rose, fontSize = 10.sp) }
+                            }
+                            if (state.messages.isEmpty()) {
+                                Surface(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    color = Color(0xFF211B30),
+                                    shape = RoundedCornerShape(16.dp),
+                                ) {
+                                    Text(
+                                        "Ara ara… Estava esperando você. Pode conversar comigo normalmente, querido.",
+                                        modifier = Modifier.padding(13.dp),
+                                        color = Color(0xFFE5DDF2),
+                                        fontSize = 13.sp,
+                                        lineHeight = 19.sp,
+                                    )
+                                }
+                            } else {
+                                state.messages.takeLast(12).forEach { message ->
+                                    val isUser = message.role == "user"
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = if (isUser) Arrangement.End else Arrangement.Start,
+                                    ) {
+                                        Surface(
+                                            modifier = Modifier.fillMaxWidth(0.88f),
+                                            color = if (isUser) Color(0xFF34294A) else Color(0xFF211B30),
+                                            shape = RoundedCornerShape(
+                                                topStart = 17.dp, topEnd = 17.dp,
+                                                bottomEnd = if (isUser) 5.dp else 17.dp,
+                                                bottomStart = if (isUser) 17.dp else 5.dp,
+                                            ),
+                                        ) {
+                                            Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                                Text(if (isUser) "VOCÊ" else "KURUMI", color = if (isUser) cyan else lavender, fontSize = 9.sp, fontWeight = FontWeight.Bold)
+                                                Text(message.content, color = Color(0xFFF0EAF8), fontSize = 13.sp, lineHeight = 19.sp)
+                                            }
+                                        }
+                                    }
+                                }
+                            }
                             OutlinedTextField(
                                 value = command,
                                 onValueChange = { command = it },
                                 modifier = Modifier.fillMaxWidth(),
-                                label = { Text("Ex.: abrir WhatsApp") },
-                                singleLine = true,
-                                shape = RoundedCornerShape(14.dp),
+                                label = { Text("Converse comigo…") },
+                                placeholder = { Text("Pode perguntar ou contar alguma coisa") },
+                                minLines = 1,
+                                maxLines = 4,
+                                shape = RoundedCornerShape(16.dp),
                             )
                             Button(
                                 onClick = {
@@ -1215,57 +1263,71 @@ private fun KurumiScreen(
                                 modifier = Modifier.fillMaxWidth().height(48.dp),
                                 enabled = command.isNotBlank(),
                                 shape = RoundedCornerShape(14.dp),
-                                colors = ButtonDefaults.buttonColors(
-                                    containerColor = Color(0xFF3B3158),
-                                    contentColor = Color.White,
-                                ),
+                                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF60448E)),
                             ) {
-                                Text("Executar comando", fontWeight = FontWeight.SemiBold, fontSize = 12.sp)
+                                Icon(Icons.Default.Mic, contentDescription = null)
+                                Spacer(Modifier.width(8.dp))
+                                Text("Enviar mensagem", fontWeight = FontWeight.SemiBold, fontSize = 12.sp)
                             }
+                            Text(
+                                "A conversa é mantida neste aparelho. Use o microfone ou escreva aqui.",
+                                color = muted,
+                                fontSize = 10.sp,
+                                lineHeight = 14.sp,
+                            )
                         }
                     }
 
-                    HudSectionTitle("REGISTRO", "Última interação")
+                    HudSectionTitle("PRESENÇA", "Widget flutuante")
                     Surface(
                         modifier = Modifier.fillMaxWidth(),
-                        color = Color(0xCC171323),
-                        shape = RoundedCornerShape(20.dp),
+                        color = Color(0xFF171323),
+                        shape = RoundedCornerShape(18.dp),
                         border = BorderStroke(1.dp, Color(0x554E4166)),
                     ) {
-                        Column(
-                            modifier = Modifier.padding(15.dp),
-                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                        Row(
+                            modifier = Modifier.padding(14.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
                         ) {
-                            Text(
-                                "VOCÊ DISSE",
-                                color = cyan,
-                                fontSize = 9.sp,
-                                fontWeight = FontWeight.Bold,
-                                letterSpacing = 1.4.sp,
+                            AndroidView(
+                                factory = { context -> KurumiAvatarView(context) },
+                                modifier = Modifier.size(54.dp),
+                                update = { it.setVoiceState(voiceActive, state.isSpeaking, state.voiceLevel) },
                             )
+                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                Text("Kurumi sempre por perto", color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                                Text(if (state.isWidgetVisible) "Bolinha conectada" else "Ative para conversar por cima de outros apps", color = muted, fontSize = 10.sp)
+                            }
+                            OutlinedButton(
+                                onClick = { if (state.isWidgetVisible) disableWidget() else enableWidget() },
+                                shape = RoundedCornerShape(13.dp),
+                            ) { Text(if (state.isWidgetVisible) "Desligar" else "Ativar", color = cyan, fontSize = 11.sp) }
+                        }
+                    }
+
+                    HudSectionTitle("INTELIGÊNCIA", "Visão e modelos")
+                    Surface(
+                        modifier = Modifier.fillMaxWidth(),
+                        color = Color(0xFF171323),
+                        shape = RoundedCornerShape(18.dp),
+                        border = BorderStroke(1.dp, Color(0x665D477D)),
+                    ) {
+                        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Text("GROQ · QWEN VISION · GPT-OSS", color = lavender, fontSize = 10.sp, fontWeight = FontWeight.Bold)
                             Text(
-                                state.heard,
-                                color = Color(0xFFF0EAF8),
-                                fontSize = 13.sp,
-                                lineHeight = 18.sp,
+                                if (SecureApiKeyStore.hasKey(LocalContext.current)) "API configurada neste aparelho."
+                                else "Configure a chave Groq para conversar com a IA.",
+                                color = muted, fontSize = 10.sp,
                             )
-                            Surface(
-                                modifier = Modifier.fillMaxWidth().height(1.dp),
-                                color = Color(0xFF40344F),
-                            ) {}
-                            Text(
-                                "KURUMI",
-                                color = lavender,
-                                fontSize = 9.sp,
-                                fontWeight = FontWeight.Bold,
-                                letterSpacing = 1.4.sp,
-                            )
-                            Text(
-                                state.response,
-                                color = Color(0xFFD2CADF),
-                                fontSize = 13.sp,
-                                lineHeight = 19.sp,
-                            )
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                OutlinedButton(onClick = openAiSettings, modifier = Modifier.weight(1f), shape = RoundedCornerShape(12.dp)) {
+                                    Text("Configurar IA", color = cyan, fontSize = 11.sp)
+                                }
+                                OutlinedButton(onClick = startVision, modifier = Modifier.weight(1f), shape = RoundedCornerShape(12.dp)) {
+                                    Text("Abrir câmera", color = cyan, fontSize = 11.sp)
+                                }
+                            }
                         }
                     }
 
