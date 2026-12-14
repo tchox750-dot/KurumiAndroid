@@ -173,6 +173,7 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
 
     override fun onResume() {
         super.onResume()
+        uiState.value = uiState.value.copy(messages = ConversationStore.read(this))
         consumeNotificationApproval(intent)
         if (pendingWidgetPermission) {
             pendingWidgetPermission = false
