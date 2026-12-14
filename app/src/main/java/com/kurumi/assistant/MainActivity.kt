@@ -94,6 +94,15 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
     private val wakeReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
             when (intent?.action) {
+                KurumiBubbleService.ACTION_SKIP_SPEECH -> {
+                    tts?.stop()
+                    ttsSpeaking = false
+                    uiState.value = uiState.value.copy(isSpeaking = false, voiceLevel = 0f)
+                    publishSpeechActivity(false)
+                    if (continuousListening) scheduleListeningRestart(250L)
+                    setStatus("Parei a fala. Pode continuar.")
+                    return
+                }
                 WakeWordService.ACTION_STATUS -> {
                     val listening = intent.getBooleanExtra(WakeWordService.EXTRA_LISTENING, false)
                     val level = intent.getFloatExtra(WakeWordService.EXTRA_VOICE_LEVEL, 0f)
@@ -151,7 +160,7 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
                 confirmDial = { confirmDial() },
                 cancelDial = { cancelDial() },
                 pickChoice = { pickChoice(it) },
-                startVision = { startVisionMode("Observe a cena e descreva o que você vê.") },
+                startVision = { startVisionMode("") },
                 openAiSettings = { startActivity(Intent(this, AiSettingsActivity::class.java)) },
             )
         }
@@ -207,6 +216,7 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
         val filter = IntentFilter(WakeWordService.ACTION_WAKE_EVENT).apply {
             addAction(WakeWordService.ACTION_STATUS)
             addAction(KurumiBubbleService.ACTION_WIDGET_STATUS)
+            addAction(KurumiBubbleService.ACTION_SKIP_SPEECH)
         }
         if (Build.VERSION.SDK_INT >= 33) {
             registerReceiver(wakeReceiver, filter, RECEIVER_NOT_EXPORTED)
@@ -509,9 +519,11 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
     }
 
     private fun say(text: String) {
+        val spokenText = sanitizeForSpeech(text)
+        if (spokenText.isBlank()) return
         if (ttsReady) {
             val utteranceId = "kurumi_reply_${++utteranceCounter}"
-            val result = tts?.speak(text, TextToSpeech.QUEUE_FLUSH, null, utteranceId)
+            val result = tts?.speak(spokenText, TextToSpeech.QUEUE_FLUSH, null, utteranceId)
             if ((result == null || result == TextToSpeech.ERROR) && continuousListening) {
                 scheduleListeningRestart(1000L)
             }
@@ -519,6 +531,16 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
             // Do not leave continuous recognition paused if Android TTS is unavailable.
             scheduleListeningRestart(1000L)
         }
+    }
+
+    private fun sanitizeForSpeech(raw: String): String {
+        return raw
+            .replace(Regex("[*_~`|]"), " ")
+            .replace(Regex("\\s*/\\s*"), ", ")
+            .replace(Regex("(?m)^\\s{0,3}#{1,6}\\s*"), "")
+            .replace(Regex("(?m)^\\s*[-+•]\\s+"), "")
+            .replace(Regex("\\s+"), " ")
+            .trim()
     }
 
     private fun runCommand(raw: String) {
