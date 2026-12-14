@@ -598,6 +598,8 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
             publishSpeech("Para conversar comigo usando inteligência artificial, configure sua chave Groq nas configurações.")
             return
         }
+        KurumiMemoryStore.observeUserMessage(this, message)
+        val adaptiveContext = KurumiMemoryStore.promptContext(this)
         val historyBefore = ConversationStore.read(this)
         val updated = ConversationStore.append(this, "user", message)
         uiState.value = uiState.value.copy(
@@ -610,7 +612,7 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
             ?: GroqApiClient.DEFAULT_REASONING_MODEL
         chatExecutor.execute {
             val answer = try {
-                GroqApiClient.chat(message, historyBefore, apiKey, model)
+                GroqApiClient.chat(message, historyBefore, apiKey, model, adaptiveContext)
             } catch (error: Exception) {
                 "Tive um problema ao responder: ${error.localizedMessage ?: "não consegui acessar o modelo agora"}."
             }
