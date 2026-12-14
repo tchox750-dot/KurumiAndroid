@@ -319,13 +319,15 @@ class WakeWordService : Service() {
         val apiKey = SecureApiKeyStore.read(this)
         if (apiKey.isNullOrBlank()) { speak("Configure sua chave Groq nas configurações para conversarmos."); return }
         chatBusy = true
+        KurumiMemoryStore.observeUserMessage(this, text)
+        val adaptiveContext = KurumiMemoryStore.promptContext(this)
         val history = ConversationStore.read(this)
         ConversationStore.append(this, "user", text)
         updateNotification("Kurumi está pensando…")
         val prefs = getSharedPreferences("kurumi_ai_settings", MODE_PRIVATE)
         val model = prefs.getString("reasoning_model", GroqApiClient.DEFAULT_REASONING_MODEL) ?: GroqApiClient.DEFAULT_REASONING_MODEL
         chatExecutor.execute {
-            val answer = try { GroqApiClient.chat(text, history, apiKey, model) }
+            val answer = try { GroqApiClient.chat(text, history, apiKey, model, adaptiveContext) }
                 catch (error: Exception) { "Não consegui responder agora. ${error.localizedMessage ?: "Tente novamente em instantes."}" }
             ConversationStore.append(this, "assistant", answer)
             handler.post { chatBusy = false; updateNotification("Kurumi respondeu. Pode continuar conversando."); speak(answer) }
