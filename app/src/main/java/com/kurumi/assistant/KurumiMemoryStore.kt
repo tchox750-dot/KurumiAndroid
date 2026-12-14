@@ -3,8 +3,6 @@ package com.kurumi.assistant
 import android.content.Context
 import org.json.JSONArray
 import org.json.JSONObject
-import java.text.SimpleDateFormat
-import java.util.Date
 import java.util.Locale
 
 /**
