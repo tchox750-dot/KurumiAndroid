@@ -31,6 +31,7 @@ class WakeWordService : Service() {
     private var foregroundStarted = false
     private var restarting = false
     private var awaitingCommand = false
+    private var widgetConversationMode = false
     private var consecutiveErrors = 0
     private val voicePreferences by lazy { getSharedPreferences("kurumi_voice_state", MODE_PRIVATE) }
     private val clearAwaitingCommand = Runnable {
@@ -60,15 +61,20 @@ class WakeWordService : Service() {
                 startWidgetIdle()
             }
             ACTION_RESUME_LISTENING -> {
+                widgetConversationMode = true
+                awaitingCommand = false
                 voicePreferences.edit().putBoolean(KEY_WANTS_LISTENING, true).apply()
                 startListening()
             }
             ACTION_PAUSE_LISTENING -> {
+                widgetConversationMode = false
                 voicePreferences.edit().putBoolean(KEY_WANTS_LISTENING, false).apply()
                 stopListening()
                 updateNotification("Widget da Kurumi ativo. Escuta pausada.")
             }
             ACTION_START -> {
+                widgetConversationMode = false
+                awaitingCommand = false
                 voicePreferences.edit().putBoolean(KEY_WANTS_LISTENING, true).apply()
                 startListening()
             }
@@ -211,7 +217,8 @@ class WakeWordService : Service() {
             putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, "pt-BR")
             putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 3)
             putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, false)
-            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 1100L)
+            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 2200L)
+            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 1400L)
         }
         try {
             current.startListening(speechIntent)
@@ -228,6 +235,7 @@ class WakeWordService : Service() {
         val wakeMatch = Regex("\\b(kurumi|curumi|kurume|kurumy)\\b", RegexOption.IGNORE_CASE)
             .find(lower)
         val command = when {
+            widgetConversationMode -> normalized
             wakeMatch != null -> normalized.substring(wakeMatch.range.last + 1)
                 .trim(' ', ',', '.', '!', '?', ':')
             awaitingCommand -> normalized
